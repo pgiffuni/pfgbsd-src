@@ -134,7 +134,18 @@ struct ext2fs {
 	uint32_t  e4fs_lpf_ino;		/* location of the lost+found inode */
 	uint32_t  e4fs_proj_quota_inum;	/* inode for tracking project quota */
 	uint32_t  e4fs_chksum_seed;	/* checksum seed */
-	uint32_t  e4fs_reserved[98];	/* padding to the end of the block */
+	uint8_t   e4fs_wtime_hi;	/* upper 8 bits of e2fs_wtime */
+	uint8_t   e4fs_mtime_hi;	/* upper 8 bits of e2fs_mtime */
+	uint8_t   e4fs_mkfs_time_hi;	/* upper 8 bits of e3fs_mkfs_time */
+	uint8_t   e4fs_lastcheck_hi;	/* upper 8 bits of e2fs_lastfsck */
+	uint8_t   e4fs_first_errtime_hi;/* upper 8 bits of e4fs_first_errtime */
+	uint8_t   e4fs_last_errtime_hi;	/* upper 8 bits of e4fs_last_errtime */
+	uint8_t   e4fs_first_errcode;
+	uint8_t   e4fs_last_errcode;
+	uint16_t  e4fs_encoding;	/* filename charset encoding */
+	uint16_t  e4fs_encoding_flags;	/* filename charset encoding flags */
+	uint32_t  e4fs_orphan_file_inum;/* orphan file inode number */
+	uint32_t  e4fs_reserved[94];	/* padding to the end of the block */
 	uint32_t  e4fs_sbchksum;	/* superblock checksum */
 };
 
@@ -220,8 +231,12 @@ struct csum {
 #define	EXT2F_COMPAT_RESIZE		0x0010
 #define	EXT2F_COMPAT_DIRHASHINDEX	0x0020
 #define	EXT2F_COMPAT_LAZY_BG		0x0040
+#define	EXT2F_COMPAT_EXCLUDE_INODE	0x0080
 #define	EXT2F_COMPAT_EXCLUDE_BITMAP	0x0100
 #define	EXT2F_COMPAT_SPARSESUPER2	0x0200
+#define	EXT2F_COMPAT_FAST_COMMIT	0x0400
+#define	EXT2F_COMPAT_STABLE_INODES	0x0800
+#define	EXT2F_COMPAT_ORPHAN_FILE	0x1000
 
 #define	EXT2F_ROCOMPAT_SPARSESUPER	0x0001
 #define	EXT2F_ROCOMPAT_LARGEFILE	0x0002
@@ -237,6 +252,8 @@ struct csum {
 #define	EXT2F_ROCOMPAT_REPLICA		0x0800
 #define	EXT2F_ROCOMPAT_READONLY		0x1000
 #define	EXT2F_ROCOMPAT_PROJECT		0x2000
+#define	EXT2F_ROCOMPAT_VERITY		0x8000
+#define	EXT2F_ROCOMPAT_ORPHAN_PRESENT	0x10000
 
 #define	EXT2F_INCOMPAT_COMP		0x0001
 #define	EXT2F_INCOMPAT_FTYPE		0x0002
@@ -253,6 +270,7 @@ struct csum {
 #define	EXT2F_INCOMPAT_LARGEDIR		0x4000
 #define	EXT2F_INCOMPAT_INLINE_DATA	0x8000
 #define	EXT2F_INCOMPAT_ENCRYPT		0x10000
+#define	EXT2F_INCOMPAT_CASEFOLD		0x20000
 
 struct ext2_feature
 {
@@ -267,8 +285,13 @@ static const struct ext2_feature compat[] = {
 	{ EXT2F_COMPAT_EXT_ATTR,       "ext_attr"        },
 	{ EXT2F_COMPAT_RESIZE,         "resize_inode"    },
 	{ EXT2F_COMPAT_DIRHASHINDEX,   "dir_index"       },
+	{ EXT2F_COMPAT_LAZY_BG,        "lazy_bg"         },
+	{ EXT2F_COMPAT_EXCLUDE_INODE,  "exclude_inode"   },
 	{ EXT2F_COMPAT_EXCLUDE_BITMAP, "snapshot_bitmap" },
-	{ EXT2F_COMPAT_SPARSESUPER2,   "sparse_super2"   }
+	{ EXT2F_COMPAT_SPARSESUPER2,   "sparse_super2"   },
+	{ EXT2F_COMPAT_FAST_COMMIT,    "fast_commit"     },
+	{ EXT2F_COMPAT_STABLE_INODES,  "stable_inodes"   },
+	{ EXT2F_COMPAT_ORPHAN_FILE,    "orphan_file"     }
 };
 
 static const struct ext2_feature ro_compat[] = {
@@ -285,7 +308,9 @@ static const struct ext2_feature ro_compat[] = {
 	{ EXT2F_ROCOMPAT_METADATA_CKSUM, "metadata_csum" },
 	{ EXT2F_ROCOMPAT_REPLICA,        "replica"       },
 	{ EXT2F_ROCOMPAT_READONLY,       "ro"            },
-	{ EXT2F_ROCOMPAT_PROJECT,        "project"       }
+	{ EXT2F_ROCOMPAT_PROJECT,        "project"       },
+	{ EXT2F_ROCOMPAT_VERITY,         "verity"        },
+	{ EXT2F_ROCOMPAT_ORPHAN_PRESENT, "orphan_present"}
 };
 
 static const struct ext2_feature incompat[] = {
@@ -303,7 +328,8 @@ static const struct ext2_feature incompat[] = {
 	{ EXT2F_INCOMPAT_CSUM_SEED,   "metadata_csum_seed" },
 	{ EXT2F_INCOMPAT_LARGEDIR,    "large_dir"          },
 	{ EXT2F_INCOMPAT_INLINE_DATA, "inline_data"        },
-	{ EXT2F_INCOMPAT_ENCRYPT,     "encrypt"            }
+	{ EXT2F_INCOMPAT_ENCRYPT,     "encrypt"            },
+	{ EXT2F_INCOMPAT_CASEFOLD,    "casefold"           }
 };
 
 /*
