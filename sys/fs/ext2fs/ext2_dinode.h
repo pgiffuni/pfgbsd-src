@@ -63,6 +63,10 @@
 #define	EXT2_APPEND		0x00000020 /* Writes to file may only append */
 #define	EXT2_NODUMP		0x00000040	/* Do not dump file */
 #define	EXT2_NOATIME		0x00000080	/* Do not update atime */
+#define	EXT2_DIRTY		0x00000100	/* Dirty compressed file */
+#define	EXT2_COMPRBLK		0x00000200	/* One or more compressed clusters */
+#define	EXT2_NOCOMPR		0x00000400	/* Do not compress file */
+#define	EXT4_ENCRYPT		0x00000800	/* Encrypted inode */
 #define	EXT3_INDEX		0x00001000	/* Hash-indexed directory */
 #define	EXT4_IMAGIC		0x00002000	/* AFS directory */
 #define	EXT4_JOURNAL_DATA	0x00004000 /* File data should be journaled */
@@ -71,10 +75,16 @@
 #define	EXT4_TOPDIR		0x00020000 /* Top of directory hierarchies*/
 #define	EXT4_HUGE_FILE		0x00040000	/* Set to each huge file */
 #define	EXT4_EXTENTS		0x00080000	/* Inode uses extents */
+#define	EXT4_VERITY		0x00100000	/* Verity protected file */
 #define	EXT4_EA_INODE		0x00200000	/* Inode used for large EA */
 #define	EXT4_EOFBLOCKS		0x00400000 /* Blocks allocated beyond EOF */
+#define	EXT4_SNAPFILE		0x01000000	/* Inode is a snapshot */
+#define	EXT4_SNAPFILE_DELETED	0x04000000	/* Snapshot is being deleted */
+#define	EXT4_SNAPFILE_SHRUNK	0x08000000	/* Snapshot shrink has completed */
 #define	EXT4_INLINE_DATA	0x10000000 /* Inode has inline data */
 #define	EXT4_PROJINHERIT	0x20000000 /* Children inherit project ID */
+#define	EXT4_CASEFOLD		0x40000000 /* Casefolded directory */
+#define	EXT4_RESERVED		0x80000000 /* Reserved for ext4 library */
 
 /*
  * Definitions for nanosecond timestamps.
