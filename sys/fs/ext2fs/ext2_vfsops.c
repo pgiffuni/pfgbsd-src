@@ -623,6 +623,28 @@ ext2_compute_sb_data(struct vnode *devvp, struct ext2fs *es,
 		return (EINVAL);
 	}
 
+	/* Validate sparse_super2 backup group numbers. */
+	if (EXT2_HAS_COMPAT_FEATURE(fs, EXT2F_COMPAT_SPARSESUPER2)) {
+		uint32_t bg0 = le32toh(fs->e2fs->e4fs_backup_bgs[0]);
+		uint32_t bg1 = le32toh(fs->e2fs->e4fs_backup_bgs[1]);
+
+		if (bg0 >= fs->e2fs_gcount || bg1 >= fs->e2fs_gcount) {
+			SDT_PROBE1(ext2fs, , vfsops, ext2_compute_sb_data_error,
+			    "sparse_super2 backup group out of range");
+			return (EINVAL);
+		}
+		if (bg0 == 0 || bg1 == 0) {
+			SDT_PROBE1(ext2fs, , vfsops, ext2_compute_sb_data_error,
+			    "sparse_super2 backup group cannot be group 0");
+			return (EINVAL);
+		}
+		if (bg0 == bg1) {
+			SDT_PROBE1(ext2fs, , vfsops, ext2_compute_sb_data_error,
+			    "sparse_super2 backup groups must be distinct");
+			return (EINVAL);
+		}
+	}
+
 	/* Check for extra isize in big inodes. */
 	if (EXT2_HAS_RO_COMPAT_FEATURE(fs, EXT2F_ROCOMPAT_EXTRA_ISIZE) &&
 	    EXT2_INODE_SIZE(fs) < sizeof(struct ext2fs_dinode)) {
@@ -1076,7 +1098,8 @@ ext2_statfs(struct mount *mp, struct statfs *sbp)
 	overhead = le32toh(fs->e2fs->e2fs_first_dblock) +
 	    fs->e2fs_gcount * overhead_per_group;
 	if (le32toh(fs->e2fs->e2fs_rev) > E2FS_REV0 &&
-	    le32toh(fs->e2fs->e2fs_features_rocompat) & EXT2F_ROCOMPAT_SPARSESUPER) {
+	    (le32toh(fs->e2fs->e2fs_features_rocompat) & EXT2F_ROCOMPAT_SPARSESUPER ||
+	     EXT2_HAS_COMPAT_FEATURE(fs, EXT2F_COMPAT_SPARSESUPER2))) {
 		for (i = 0, ngroups = 0; i < fs->e2fs_gcount; i++) {
 			if (ext2_cg_has_sb(fs, i))
 				ngroups++;

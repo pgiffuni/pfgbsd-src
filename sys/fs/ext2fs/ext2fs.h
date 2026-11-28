@@ -38,11 +38,12 @@
 #define	_FS_EXT2FS_EXT2FS_H_
 
 #include <sys/types.h>
+#include <sys/kassert.h>
 
 /*
  * Super block for an ext2fs file system.
  */
-struct ext2fs {
+struct __packed ext2fs {
 	uint32_t  e2fs_icount;		/* Inode count */
 	uint32_t  e2fs_bcount;		/* blocks count */
 	uint32_t  e2fs_rbcount;		/* reserved blocks count */
@@ -148,6 +149,14 @@ struct ext2fs {
 	uint32_t  e4fs_reserved[94];	/* padding to the end of the block */
 	uint32_t  e4fs_sbchksum;	/* superblock checksum */
 };
+
+/* Compile-time assertions for on-disk superblock layout */
+CTASSERT(sizeof(struct ext2fs) == 1024);
+CTASSERT(offsetof(struct ext2fs, e4fs_backup_bgs) == 0x24c);
+CTASSERT(offsetof(struct ext2fs, e4fs_chksum_seed) == 0x270);
+CTASSERT(offsetof(struct ext2fs, e4fs_wtime_hi) == 0x274);
+CTASSERT(offsetof(struct ext2fs, e4fs_orphan_file_inum) == 0x280);
+CTASSERT(offsetof(struct ext2fs, e4fs_sbchksum) == 0x3fc);
 
 /*
  * The path name on which the file system is mounted is maintained
