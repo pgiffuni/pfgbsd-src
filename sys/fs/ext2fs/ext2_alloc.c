@@ -1208,9 +1208,10 @@ ext2_cg_number_gdb_nometa(struct m_ext2fs *fs, int cg)
 	if (!ext2_cg_has_sb(fs, cg))
 		return (0);
 
-	if (EXT2_HAS_INCOMPAT_FEATURE(fs, EXT2F_INCOMPAT_META_BG))
-		return (le32toh(fs->e2fs->e3fs_first_meta_bg));
-
+	/*
+	 * In the non-META_BG region (cg < first_meta_bg * descpb),
+	 * all GDT blocks are stored in group 0.
+	 */
 	return ((fs->e2fs_gcount + EXT2_DESCS_PER_BLOCK(fs) - 1) /
 	    EXT2_DESCS_PER_BLOCK(fs));
 }
