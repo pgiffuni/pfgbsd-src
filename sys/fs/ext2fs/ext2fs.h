@@ -368,7 +368,8 @@ static const struct ext2_feature incompat[] = {
 					 EXT2F_INCOMPAT_EXTENTS | \
 					 EXT2F_INCOMPAT_64BIT | \
 					 EXT2F_INCOMPAT_FLEX_BG | \
-					 EXT2F_INCOMPAT_CSUM_SEED)
+					 EXT2F_INCOMPAT_CSUM_SEED | \
+					 EXT2F_INCOMPAT_LARGEDIR)
 
 /* Assume that user mode programs are passing in an ext2fs superblock, not
  * a kernel struct super_block.  This will allow us to call the feature-test

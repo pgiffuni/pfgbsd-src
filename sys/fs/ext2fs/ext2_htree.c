@@ -94,9 +94,24 @@ static int	ext2_htree_split_dirblock(struct inode *ip,
 		    uint32_t *hash_seed, uint8_t hash_version,
 		    uint32_t *split_hash, struct  ext2fs_direct_2 *entry);
 static void	ext2_htree_release(struct ext2fs_htree_lookup_info *info);
-static uint32_t	ext2_htree_root_limit(struct inode *ip, int len);
+static int	ext2_htree_track_dirty(struct ext2fs_htree_lookup_info *info,
+		    struct buf *bp);
 static int	ext2_htree_writebuf(struct inode *ip,
 		    struct ext2fs_htree_lookup_info *info);
+static uint32_t	ext2_htree_root_limit(struct inode *ip, int len);
+static int	ext2_htree_split_index_node(struct inode *ip, struct vnode *dvp,
+		    struct ext2fs_htree_lookup_info *info, int level,
+		    uint32_t *split_hash, uint32_t *new_blknum, int *moved,
+		    uint16_t *split_pos, uint32_t ins_hash, uint32_t ins_blk,
+		    uint16_t ins_idx, int child_moved,
+		    struct componentname *cnp);
+static int	ext2_htree_grow_root(struct inode *ip, struct vnode *dvp,
+		    struct ext2fs_htree_lookup_info *info, int split_level,
+		    uint32_t split_hash, uint32_t new_blknum, int moved,
+		    struct componentname *cnp);
+static int	ext2_htree_split_index_upward(struct inode *ip, struct vnode *dvp,
+		    struct ext2fs_htree_lookup_info *info, uint32_t leaf_hash,
+		    uint32_t leaf_blk, int leaf_moved, struct componentname *cnp);
 
 int
 ext2_htree_has_idx(struct inode *ip)
@@ -203,14 +218,62 @@ ext2_htree_set_limit(struct ext2fs_htree_entry *ep, uint16_t limit)
 static void
 ext2_htree_release(struct ext2fs_htree_lookup_info *info)
 {
-	u_int i;
+	u_int i, j;
+
+	for (i = 0; i < info->h_dirty_num; i++) {
+		struct buf *bp = info->h_dirty[i];
+
+		if (bp == NULL)
+			continue;
+		for (j = 0; j < info->h_levels_num; j++) {
+			if (info->h_levels[j].h_bp == bp)
+				info->h_levels[j].h_bp = NULL;
+		}
+		brelse(bp);
+		info->h_dirty[i] = NULL;
+	}
+	info->h_dirty_num = 0;
 
 	for (i = 0; i < info->h_levels_num; i++) {
-		struct buf *bp = info->h_levels[i].h_bp;
-
-		if (bp != NULL)
-			brelse(bp);
+		if (info->h_levels[i].h_bp != NULL) {
+			brelse(info->h_levels[i].h_bp);
+			info->h_levels[i].h_bp = NULL;
+		}
 	}
+	info->h_levels_num = 0;
+}
+
+static int
+ext2_htree_is_dirty(const struct ext2fs_htree_lookup_info *info,
+    const struct buf *bp)
+{
+	u_int i;
+
+	for (i = 0; i < info->h_dirty_num; i++) {
+		if (info->h_dirty[i] == bp)
+			return (1);
+	}
+	return (0);
+}
+
+static int
+ext2_htree_track_dirty(struct ext2fs_htree_lookup_info *info, struct buf *bp)
+{
+	u_int i;
+
+	if (bp == NULL)
+		return (EINVAL);
+
+	for (i = 0; i < info->h_dirty_num; i++) {
+		if (info->h_dirty[i] == bp)
+			return (0);
+	}
+
+	if (info->h_dirty_num >= EXT2_HTREE_MAX_DIRTY)
+		return (ENOSPC);
+
+	info->h_dirty[info->h_dirty_num++] = bp;
+	return (0);
 }
 
 static uint32_t
@@ -297,7 +360,7 @@ ext2_htree_find_leaf(struct inode *ip, const char *name, int namelen,
 	    hash_version, &hash_major, &hash_minor);
 	*hash = hash_major;
 
-	if ((levels = rootp->h_info.h_ind_levels) > 1)
+	if ((levels = rootp->h_info.h_ind_levels) >= EXT2_HTREE_MAX_LEVELS)
 		goto error;
 
 	entp = (struct ext2fs_htree_entry *)(((char *)&rootp->h_info) +
@@ -446,18 +509,53 @@ ext2_htree_append_block(struct vnode *vp, char *data,
 }
 
 static int
-ext2_htree_writebuf(struct inode* ip, struct ext2fs_htree_lookup_info *info)
+ext2_htree_writebuf(struct inode *ip, struct ext2fs_htree_lookup_info *info)
 {
-	int i, error;
+	u_int i, j;
+	int error;
 
-	for (i = 0; i < info->h_levels_num; i++) {
-		struct buf *bp = info->h_levels[i].h_bp;
+	for (i = 0; i < info->h_dirty_num; i++) {
+		struct buf *bp = info->h_dirty[i];
+
+		if (bp == NULL)
+			continue;
 		ext2_dx_csum_set(ip, (struct ext2fs_direct_2 *)bp->b_data);
 		error = bwrite(bp);
-		if (error)
-			return (error);
-	}
+		if (error != 0) {
+			/*
+			 * Write failed. bwrite() releases the buffer on both
+			 * success and failure; we must NOT brelse() it again.
+			 * Clear tracking pointers for the failed buffer and all
+			 * remaining tracked buffers to avoid double-release.
+			 */
+			for (j = 0; j < info->h_levels_num; j++) {
+				if (info->h_levels[j].h_bp == bp)
+					info->h_levels[j].h_bp = NULL;
+			}
+			info->h_dirty[i] = NULL;
+			for (j = i + 1; j < info->h_dirty_num; j++) {
+				struct buf *rbp = info->h_dirty[j];
 
+				if (rbp == NULL)
+					continue;
+				for (u_int k = 0; k < info->h_levels_num; k++) {
+					if (info->h_levels[k].h_bp == rbp)
+						info->h_levels[k].h_bp = NULL;
+				}
+				brelse(rbp);
+				info->h_dirty[j] = NULL;
+			}
+			info->h_dirty_num = 0;
+			return (error);
+		}
+		/* Write succeeded; bwrite() released the buffer; clear tracking. */
+		for (j = 0; j < info->h_levels_num; j++) {
+			if (info->h_levels[j].h_bp == bp)
+				info->h_levels[j].h_bp = NULL;
+		}
+		info->h_dirty[i] = NULL;
+	}
+	info->h_dirty_num = 0;
 	return (0);
 }
 
@@ -511,6 +609,610 @@ ext2_htree_cmp_sort_entry(const void *e1, const void *e2)
 }
 
 /*
+ * Split an index node at the given level and insert a new entry into the
+ * appropriate half.
+ *
+ * ins_idx is the insertion index in the original unsplit node (0-based).
+ * The new entry (ins_hash, ins_blk) is inserted at ins_idx after split.
+ *
+ * On success:
+ * - both halves are registered dirty,
+ * - split_hash/new_blknum describe the sibling to insert into the parent,
+ * - moved is true when the selected h_entry ended up in the sibling,
+ * - h_levels[level] points at the node containing the selected entry.
+ */
+static int
+ext2_htree_split_index_node(struct inode *ip, struct vnode *dvp,
+    struct ext2fs_htree_lookup_info *info, int level, uint32_t *split_hash,
+    uint32_t *new_blknum, int *moved, uint16_t *split_pos,
+    uint32_t ins_hash, uint32_t ins_blk, uint16_t ins_idx,
+    int child_moved, struct componentname *cnp)
+{
+	struct ext2fs_htree_entry *entries, *dst_entries;
+	struct ext2fs_htree_node *dst_node;
+	struct buf *src_bp, *dst_bp;
+	struct m_ext2fs *m_fs;
+	uint32_t blksize;
+	uint64_t cursize;
+	uint32_t blknum;
+	uint16_t orig_count, src_ent_num, dst_ent_num;
+	uint16_t orig_sel, sel_after;
+	char *newidxblock;
+	int error;
+
+	*moved = 0;
+	if (split_pos != NULL)
+		*split_pos = 0;
+	if (level < 0 || level >= (int)info->h_levels_num)
+		return (EINVAL);
+
+	src_bp = info->h_levels[level].h_bp;
+	entries = info->h_levels[level].h_entries;
+	if (src_bp == NULL || entries == NULL ||
+	    info->h_levels[level].h_entry == NULL)
+		return (EINVAL);
+
+	m_fs = ip->i_e2fs;
+	blksize = m_fs->e2fs_bsize;
+	orig_count = ext2_htree_get_count(entries);
+	if (orig_count < 2 || ins_idx > orig_count)
+		return (EIO);
+
+	orig_sel = (uint16_t)(info->h_levels[level].h_entry - entries);
+	if (orig_sel >= orig_count)
+		return (EIO);
+
+	/*
+	 * Compute split point and the selected traversal path before mutating.
+	 * The split occurs at src_ent_num in the original node; insertion may
+	 * shift that boundary by 1 when ins_idx <= src_ent_num.
+	 */
+	src_ent_num = orig_count / 2;
+	dst_ent_num = orig_count - src_ent_num;
+	if (src_ent_num < 1 || dst_ent_num < 1)
+		return (EIO);
+
+	if (child_moved)
+		sel_after = ins_idx;
+	else {
+		sel_after = orig_sel;
+		if (orig_sel >= ins_idx)
+			sel_after++;
+	}
+
+	if (ins_idx <= src_ent_num) {
+		uint16_t src_after = src_ent_num + 1;
+		uint16_t dst_after = dst_ent_num;
+
+		if (src_after > ext2_htree_get_limit(entries) ||
+		    dst_after > ext2_htree_node_limit(ip))
+			return (EIO);
+		*moved = (sel_after >= src_after);
+	} else {
+		uint16_t src_after = src_ent_num;
+		uint16_t dst_after = dst_ent_num + 1;
+
+		if (src_after > ext2_htree_get_limit(entries) ||
+		    dst_after > ext2_htree_node_limit(ip))
+			return (EIO);
+		*moved = (sel_after >= src_ent_num);
+	}
+
+	*split_hash = ext2_htree_get_hash(entries + src_ent_num);
+	if (split_pos != NULL)
+		*split_pos = src_ent_num;
+	*new_blknum = 0;
+
+	newidxblock = malloc(blksize, M_TEMP, M_WAITOK | M_ZERO);
+	dst_node = (struct ext2fs_htree_node *)newidxblock;
+	dst_node->h_fake_dirent.e2d_reclen = htole16(blksize);
+
+	cursize = roundup(ip->i_size, blksize);
+	blknum = (uint32_t)(cursize / blksize);
+
+	ext2_dx_csum_set(ip, (struct ext2fs_direct_2 *)newidxblock);
+	error = ext2_htree_append_block(dvp, newidxblock, cnp, blksize);
+	free(newidxblock, M_TEMP);
+	if (error != 0)
+		return (error);
+
+	error = ext2_blkatoff(dvp, cursize, NULL, &dst_bp);
+	if (error != 0) {
+		/*
+		 * Block was appended but blkatoff failed. Truncate to remove
+		 * the orphaned block. Capture truncate error but preserve
+		 * the original blkatoff error.
+		 */
+		int trunc_error = ext2_truncate(dvp, (off_t)(cursize - blksize), IO_SYNC,
+		    cnp->cn_cred, curthread);
+		if (trunc_error && error == 0)
+			error = trunc_error;
+		return (error);
+	}
+
+	dst_node = (struct ext2fs_htree_node *)dst_bp->b_data;
+	dst_entries = dst_node->h_entries;
+
+	/*
+	 * Track the new sibling (dst_bp) first, then the shortened original
+	 * (src_bp). ext2_htree_writebuf() writes in registration order, so this
+	 * ensures the sibling is persisted before the original node is shortened.
+	 * If a crash occurs after dst_bp is written but before src_bp, both
+	 * children are valid on disk (just not yet referenced by parent). If a
+	 * crash occurs after src_bp is written, both are valid and referenced.
+	 */
+	error = ext2_htree_track_dirty(info, dst_bp);
+	if (error != 0) {
+		/*
+		 * Failed to track destination buffer. The block was appended but
+		 * is not referenced by any index. Release buffer and truncate.
+		 * Capture truncate error but preserve original tracking error.
+		 */
+		int trunc_error = ext2_truncate(dvp, (off_t)(cursize - blksize), IO_SYNC,
+		    cnp->cn_cred, curthread);
+		if (trunc_error && error == 0)
+			error = trunc_error;
+		brelse(dst_bp);
+		return (error);
+	}
+	error = ext2_htree_track_dirty(info, src_bp);
+	if (error != 0) {
+		/*
+		 * Failed to track source buffer. Destination is already tracked.
+		 * The appended block will be written by writebuf() but not
+		 * referenced. Truncate the orphaned block, leave dst_bp tracked
+		 * for caller's release() to handle, and return error.
+		 */
+		int trunc_error = ext2_truncate(dvp, (off_t)(cursize - blksize), IO_SYNC,
+		    cnp->cn_cred, curthread);
+		if (trunc_error && error == 0)
+			error = trunc_error;
+		return (error);
+	}
+
+	memcpy(dst_entries, entries + src_ent_num,
+	    dst_ent_num * sizeof(struct ext2fs_htree_entry));
+	ext2_htree_set_count(dst_entries, dst_ent_num);
+	ext2_htree_set_limit(dst_entries, ext2_htree_node_limit(ip));
+	ext2_htree_set_count(entries, src_ent_num);
+
+	if (ins_idx <= src_ent_num) {
+		struct ext2fs_htree_entry *target = entries + ins_idx;
+		uint16_t c = ext2_htree_get_count(entries);
+
+		memmove(target + 1, target,
+		    (char *)(entries + c) - (char *)target);
+		ext2_htree_set_block(target, ins_blk);
+		ext2_htree_set_hash(target, ins_hash);
+		ext2_htree_set_count(entries, c + 1);
+	} else {
+		struct ext2fs_htree_entry *target =
+		    dst_entries + (ins_idx - src_ent_num);
+		uint16_t c = ext2_htree_get_count(dst_entries);
+
+		memmove(target + 1, target,
+		    (char *)(dst_entries + c) - (char *)target);
+		ext2_htree_set_block(target, ins_blk);
+		ext2_htree_set_hash(target, ins_hash);
+		ext2_htree_set_count(dst_entries, c + 1);
+	}
+
+	if (ins_idx <= src_ent_num) {
+		/* insertion in original half; boundary shifted by 1 */
+		if (*moved) {
+			info->h_levels[level].h_entry = dst_entries +
+			    (sel_after - (src_ent_num + 1));
+			info->h_levels[level].h_entries = dst_entries;
+			info->h_levels[level].h_bp = dst_bp;
+		} else {
+			info->h_levels[level].h_entry = entries + sel_after;
+			info->h_levels[level].h_entries = entries;
+			info->h_levels[level].h_bp = src_bp;
+		}
+	} else {
+		if (*moved) {
+			info->h_levels[level].h_entry = dst_entries +
+			    (sel_after - src_ent_num);
+			info->h_levels[level].h_entries = dst_entries;
+			info->h_levels[level].h_bp = dst_bp;
+		} else {
+			info->h_levels[level].h_entry = entries + sel_after;
+			info->h_levels[level].h_entries = entries;
+			info->h_levels[level].h_bp = src_bp;
+		}
+	}
+
+	ip->i_flag |= IN_CHANGE | IN_UPDATE;
+	*new_blknum = blknum;
+	return (0);
+}
+
+/*
+ * The root keeps its special layout. Two new intermediate nodes are created
+ * and the old root children (plus the new sibling produced by the split below
+ * root) are distributed across them. The new sibling is inserted at the
+ * structural position root_child_idx + child_moved.
+ *
+ * split_level is the h_levels index of the node that was split below root:
+ * - 1 when root points to index nodes (h_ind_levels >= 1)
+ * - -1 when root points directly to leaf blocks (h_ind_levels == 0)
+ *
+ * On success the active traversal path is reconstructed so that h_levels[0]
+ * is root, h_levels[1] is the selected new intermediate, and any previous
+ * h_levels[1..old_levels_num-1] are shifted to [2..old_levels_num].
+ */
+static int
+ext2_htree_grow_root(struct inode *ip, struct vnode *dvp,
+    struct ext2fs_htree_lookup_info *info, int split_level,
+    uint32_t split_hash, uint32_t new_blknum, int child_moved,
+    struct componentname *cnp)
+{
+	struct m_ext2fs *m_fs;
+	struct ext2fs_htree_root *root;
+	struct ext2fs_htree_node *node_a, *node_b;
+	struct ext2fs_htree_lookup_level old_levels[EXT2_HTREE_MAX_LEVELS];
+	struct buf *root_bp, *bp_a = NULL, *bp_b = NULL;
+	char *idxblock_a = NULL, *idxblock_b = NULL;
+	uint32_t blksize;
+	uint64_t cursize;
+	uint32_t blknum_a, blknum_b;
+	uint32_t *child_blocks = NULL, *child_hashes = NULL;
+	uint16_t old_count, total, first_half, second_half;
+	uint16_t root_child_idx, insert_pos, selected_idx;
+	uint32_t old_levels_num;
+	int error, i;
+	int selected_in_b;
+	uint64_t orig_i_size = 0;
+
+	m_fs = ip->i_e2fs;
+	blksize = m_fs->e2fs_bsize;
+	root_bp = info->h_levels[0].h_bp;
+	if (root_bp == NULL)
+		return (EINVAL);
+	root = (struct ext2fs_htree_root *)root_bp->b_data;
+
+	if (root->h_info.h_ind_levels >= EXT2_HTREE_MAX_LEVELS - 1)
+		return (ENOSPC);
+	if (info->h_levels_num >= EXT2_HTREE_MAX_LEVELS)
+		return (ENOSPC);
+
+	old_count = ext2_htree_get_count(root->h_entries);
+	if (old_count == 0 ||
+	    old_count > ext2_htree_get_limit(root->h_entries))
+		return (EIO);
+
+	if (split_level == 1) {
+		if (info->h_levels_num < 2 ||
+		    info->h_levels[0].h_entry == NULL ||
+		    info->h_levels[0].h_entries == NULL)
+			return (EINVAL);
+		root_child_idx = (uint16_t)(info->h_levels[0].h_entry -
+		    info->h_levels[0].h_entries);
+	} else if (split_level == -1) {
+		if (info->h_levels_num != 1 ||
+		    info->h_levels[0].h_entry == NULL ||
+		    info->h_levels[0].h_entries == NULL)
+			return (EINVAL);
+		root_child_idx = (uint16_t)(info->h_levels[0].h_entry -
+		    info->h_levels[0].h_entries);
+	} else {
+		return (EINVAL);
+	}
+
+	if (root_child_idx >= old_count)
+		return (EIO);
+	/*
+	 * The new sibling is always inserted immediately after the original
+	 * child in the parent's ordered child list. The selected traversal
+	 * path is separate: retain root_child_idx when the selected entry
+	 * stayed in the original child, or select root_child_idx + 1 when it
+	 * moved to the new sibling.
+	 */
+	insert_pos = root_child_idx + 1;
+	if (insert_pos > old_count)
+		return (EIO);
+
+	old_levels_num = info->h_levels_num;
+	for (i = 0; i < EXT2_HTREE_MAX_LEVELS; i++)
+		old_levels[i] = info->h_levels[i];
+
+	child_blocks = malloc((old_count + 1) * sizeof(uint32_t), M_TEMP,
+	    M_WAITOK);
+	child_hashes = malloc((old_count + 1) * sizeof(uint32_t), M_TEMP,
+	    M_WAITOK);
+
+	child_blocks[0] = ext2_htree_get_block(root->h_entries);
+	child_hashes[0] = 0;
+	for (i = 1; i < old_count; i++) {
+		child_blocks[i] = ext2_htree_get_block(root->h_entries + i);
+		child_hashes[i] = ext2_htree_get_hash(root->h_entries + i);
+	}
+
+	for (i = old_count; i > insert_pos; i--) {
+		child_blocks[i] = child_blocks[i - 1];
+		child_hashes[i] = child_hashes[i - 1];
+	}
+	child_blocks[insert_pos] = new_blknum;
+	child_hashes[insert_pos] = split_hash;
+
+	total = old_count + 1;
+	first_half = (total + 1) / 2;
+	second_half = total - first_half;
+	if (first_half < 1 || second_half < 1) {
+		error = EIO;
+		goto fail;
+	}
+
+	orig_i_size = ip->i_size;
+
+	idxblock_a = malloc(blksize, M_TEMP, M_WAITOK | M_ZERO);
+	node_a = (struct ext2fs_htree_node *)idxblock_a;
+	node_a->h_fake_dirent.e2d_reclen = htole16(blksize);
+	cursize = roundup(ip->i_size, blksize);
+	blknum_a = (uint32_t)(cursize / blksize);
+	ext2_dx_csum_set(ip, (struct ext2fs_direct_2 *)idxblock_a);
+	error = ext2_htree_append_block(dvp, idxblock_a, cnp, blksize);
+	if (error != 0)
+		goto fail;
+	error = ext2_blkatoff(dvp, cursize, NULL, &bp_a);
+	if (error != 0)
+		goto fail;
+	node_a = (struct ext2fs_htree_node *)bp_a->b_data;
+
+	idxblock_b = malloc(blksize, M_TEMP, M_WAITOK | M_ZERO);
+	node_b = (struct ext2fs_htree_node *)idxblock_b;
+	node_b->h_fake_dirent.e2d_reclen = htole16(blksize);
+	cursize = roundup(ip->i_size, blksize);
+	blknum_b = (uint32_t)(cursize / blksize);
+	ext2_dx_csum_set(ip, (struct ext2fs_direct_2 *)idxblock_b);
+	error = ext2_htree_append_block(dvp, idxblock_b, cnp, blksize);
+	if (error != 0)
+		goto fail;
+	error = ext2_blkatoff(dvp, cursize, NULL, &bp_b);
+	if (error != 0)
+		goto fail;
+	node_b = (struct ext2fs_htree_node *)bp_b->b_data;
+
+	ext2_htree_set_count(node_a->h_entries, first_half);
+	ext2_htree_set_limit(node_a->h_entries, ext2_htree_node_limit(ip));
+	ext2_htree_set_block(node_a->h_entries, child_blocks[0]);
+	for (i = 1; i < first_half; i++) {
+		ext2_htree_set_block(node_a->h_entries + i, child_blocks[i]);
+		ext2_htree_set_hash(node_a->h_entries + i, child_hashes[i]);
+	}
+
+	ext2_htree_set_count(node_b->h_entries, second_half);
+	ext2_htree_set_limit(node_b->h_entries, ext2_htree_node_limit(ip));
+	ext2_htree_set_block(node_b->h_entries, child_blocks[first_half]);
+	for (i = 1; i < second_half; i++) {
+		ext2_htree_set_block(node_b->h_entries + i,
+		    child_blocks[first_half + i]);
+		ext2_htree_set_hash(node_b->h_entries + i,
+		    child_hashes[first_half + i]);
+	}
+
+	selected_idx = root_child_idx + (child_moved ? 1 : 0);
+	selected_in_b = selected_idx >= first_half;
+
+	if (old_levels_num + 1 > EXT2_HTREE_MAX_LEVELS) {
+		error = ENOSPC;
+		goto fail;
+	}
+
+	/*
+	 * Track buffers before mutating root. A/B are new buffers; root may
+	 * already be tracked. If tracking fails, release untracked buffers and
+	 * leave root unchanged.
+	 */
+	error = ext2_htree_track_dirty(info, bp_a);
+	if (error != 0)
+		goto fail;
+	error = ext2_htree_track_dirty(info, bp_b);
+	if (error != 0)
+		goto fail;
+	error = ext2_htree_track_dirty(info, root_bp);
+	if (error != 0)
+		goto fail;
+
+	ext2_htree_set_count(root->h_entries, 2);
+	ext2_htree_set_block(root->h_entries, blknum_a);
+	ext2_htree_set_block(root->h_entries + 1, blknum_b);
+	ext2_htree_set_hash(root->h_entries + 1, child_hashes[first_half]);
+	root->h_info.h_ind_levels++;
+
+	node_a = (struct ext2fs_htree_node *)bp_a->b_data;
+	node_b = (struct ext2fs_htree_node *)bp_b->b_data;
+
+	for (i = old_levels_num - 1; i >= 1; i--)
+		info->h_levels[i + 1] = old_levels[i];
+	info->h_levels_num = old_levels_num + 1;
+
+	info->h_levels[0].h_bp = root_bp;
+	info->h_levels[0].h_entries = root->h_entries;
+	info->h_levels[0].h_entry = root->h_entries + (selected_in_b ? 1 : 0);
+
+	if (selected_in_b) {
+		info->h_levels[1].h_bp = bp_b;
+		info->h_levels[1].h_entries = node_b->h_entries;
+		info->h_levels[1].h_entry = node_b->h_entries +
+		    (selected_idx - first_half);
+	} else {
+		info->h_levels[1].h_bp = bp_a;
+		info->h_levels[1].h_entries = node_a->h_entries;
+		info->h_levels[1].h_entry = node_a->h_entries + selected_idx;
+	}
+
+	free(idxblock_a, M_TEMP);
+	idxblock_a = NULL;
+	free(idxblock_b, M_TEMP);
+	idxblock_b = NULL;
+	free(child_blocks, M_TEMP);
+	child_blocks = NULL;
+	free(child_hashes, M_TEMP);
+	child_hashes = NULL;
+	ip->i_flag |= IN_CHANGE | IN_UPDATE;
+	return (0);
+
+fail:
+	if (bp_b != NULL && !ext2_htree_is_dirty(info, bp_b))
+		brelse(bp_b);
+	if (bp_a != NULL && !ext2_htree_is_dirty(info, bp_a))
+		brelse(bp_a);
+	if (orig_i_size != 0 && ip->i_size > orig_i_size) {
+		/*
+		 * One or both intermediate blocks were appended but root
+		 * was not modified. Truncate to remove orphaned blocks.
+		 * Capture truncate error but preserve original error.
+		 */
+		int trunc_error = ext2_truncate(dvp, (off_t)orig_i_size, IO_SYNC,
+		    cnp->cn_cred, curthread);
+		if (trunc_error && error == 0)
+			error = trunc_error;
+	}
+	free(idxblock_a, M_TEMP);
+	free(idxblock_b, M_TEMP);
+	free(child_blocks, M_TEMP);
+	free(child_hashes, M_TEMP);
+	return (error);
+}
+/*
+ * Insert a new leaf block entry (split_hash, leaf_blk) into the index tree
+ * after a directory leaf split. Propagates index splits upward as needed and
+ * grows the root when required.
+ *
+ * The active path in info must identify the leaf's parent index entry.
+ * On success, info points at the index entry for the leaf block where the
+ * new directory entry should be inserted (original or sibling leaf).
+ */
+static int
+ext2_htree_split_index_upward(struct inode *ip, struct vnode *dvp,
+    struct ext2fs_htree_lookup_info *info, uint32_t leaf_hash,
+    uint32_t leaf_blk, int leaf_moved, struct componentname *cnp)
+{
+	struct ext2fs_htree_root *root;
+	struct ext2fs_htree_entry *entries;
+	uint32_t split_hash, new_blknum;
+	int level, error;
+	int moved;
+	uint16_t split_pos;
+	int child_moved;
+
+	if (info->h_levels_num < 1)
+		return (EINVAL);
+
+	root = (struct ext2fs_htree_root *)info->h_levels[0].h_bp->b_data;
+
+	/*
+	 * Pre-check: if insertion propagates to a full root and depth is already
+	 * at maximum, fail cleanly before modifying the tree.
+	 */
+	{
+		int i;
+		int need_growth = 1;
+
+		for (i = (int)info->h_levels_num - 1; i >= 0; i--) {
+			struct ext2fs_htree_entry *e = info->h_levels[i].h_entries;
+			uint16_t c = ext2_htree_get_count(e);
+			uint16_t l = ext2_htree_get_limit(e);
+			if (c > l)
+				return (EIO);
+			if (c < l) {
+				need_growth = 0;
+				break;
+			}
+		}
+		if (need_growth &&
+		    root->h_info.h_ind_levels >= EXT2_HTREE_MAX_LEVELS - 1)
+			return (ENOSPC);
+	}
+
+	level = (int)info->h_levels_num - 1;
+	split_hash = leaf_hash;
+	new_blknum = leaf_blk;
+	child_moved = leaf_moved;
+
+	/*
+	 * Insert the new leaf sibling into its parent index node. If that node
+	 * is full, split it and propagate the new index sibling upward.
+	 */
+	for (;;) {
+		struct ext2fs_htree_lookup_level *lvl;
+		uint16_t count, limit;
+		uint16_t insert_at;
+
+		lvl = &info->h_levels[level];
+		entries = lvl->h_entries;
+		if (entries == NULL || lvl->h_entry == NULL)
+			return (EINVAL);
+
+		count = ext2_htree_get_count(entries);
+		limit = ext2_htree_get_limit(entries);
+		if (count > limit)
+			return (EIO);
+
+		if (count < limit) {
+			/*
+			 * Insert new sibling after the current child entry.
+			 * h_entry points at the child that was split; the new
+			 * sibling belongs immediately after it.
+			 */
+			insert_at = (uint16_t)(lvl->h_entry - entries);
+			if (insert_at >= count)
+				return (EIO);
+			if (ext2_htree_track_dirty(info, lvl->h_bp) != 0)
+				return (ENOSPC);
+			{
+				struct ext2fs_htree_entry *target;
+
+				target = entries + insert_at + 1;
+				memmove(target + 1, target,
+				    (char *)(entries + count) - (char *)target);
+				ext2_htree_set_block(target, new_blknum);
+				ext2_htree_set_hash(target, split_hash);
+				ext2_htree_set_count(entries, count + 1);
+			}
+			if (child_moved)
+				lvl->h_entry = entries + insert_at + 1;
+			return (0);
+		}
+
+		/* Node full: split it. */
+		if (level == 0) {
+			/*
+			 * Root full. Check maximum depth before modifying.
+			 */
+			if (root->h_info.h_ind_levels >=
+			    EXT2_HTREE_MAX_LEVELS - 1)
+				return (ENOSPC);
+			error = ext2_htree_grow_root(ip, dvp, info,
+			    info->h_levels_num == 1 ? -1 : 1,
+			    split_hash, new_blknum, child_moved, cnp);
+			return (error);
+		}
+
+		/*
+		 * Split this index node and insert the pending child sibling.
+		 * split_index_node updates the level to point at the node
+		 * containing the selected h_entry.
+		 */
+		{
+			uint16_t ins_idx;
+
+			ins_idx = (uint16_t)(lvl->h_entry - entries) + 1;
+			moved = 0;
+			split_pos = 0;
+			error = ext2_htree_split_index_node(ip, dvp, info, level,
+			    &split_hash, &new_blknum, &moved, &split_pos,
+			    split_hash, new_blknum, ins_idx, child_moved, cnp);
+			if (error != 0)
+				return (error);
+			child_moved = moved;
+		}
+		level--;
+	}
+}
+
+/*
  * Append an entry to the end of the directory block.
  */
 static void
@@ -542,80 +1244,117 @@ ext2_htree_split_dirblock(struct inode *ip, char *block1, char *block2,
 	int i, k;
 	uint32_t offset;
 	uint16_t entry_len = 0;
-	uint32_t entry_hash;
+	uint32_t new_entry_hash;
+	uint32_t hash;
 	struct ext2fs_direct_2 *ep, *last;
 	char *dest;
-	struct ext2fs_htree_sort_entry *sort_info;
+	struct ext2fs_htree_sort_entry *sort_info, *sort_base;
+	int error;
 
 	fs = ip->i_e2fs;
 	ep = (struct ext2fs_direct_2 *)block1;
 	dest = block2;
-	sort_info = (struct ext2fs_htree_sort_entry *)
-	    ((char *)block2 + blksize);
 
 	if (EXT2_HAS_RO_COMPAT_FEATURE(fs, EXT2F_ROCOMPAT_METADATA_CKSUM))
 		csum_size = sizeof(struct ext2fs_direct_tail);
 
 	/*
 	 * Calculate name hash value for the entry which is to be added.
+	 * Preserve in new_entry_hash so the final placement decision is correct.
 	 */
 	ext2_htree_hash(entry->e2d_name, entry->e2d_namlen, hash_seed,
-	    hash_version, &entry_hash, NULL);
+	    hash_version, &new_entry_hash, NULL);
 
 	/*
-	 * Fill in directory entry sort descriptors.
+	 * Allocate temporary storage for sort descriptors to avoid overlap
+	 * with destination entries in block2. Maximum entries is (blksize /
+	 * sizeof(ext2fs_htree_sort_entry)) which fits in one block.
+	 */
+	sort_base = malloc(blksize, M_TEMP, M_WAITOK | M_ZERO);
+	sort_info = sort_base + (blksize / sizeof(struct ext2fs_htree_sort_entry));
+
+	/*
+	 * Fill in directory entry sort descriptors. Validate all live entries
+	 * before mutating block2 or compacting block1.
 	 */
 	while ((char *)ep < block1 + blksize - csum_size) {
 		uint16_t reclen = le16toh(ep->e2d_reclen);
-		/*
-		 * Check for invalid record length that would cause infinite loop
-		 * or point past the end of the block.
-		 */
+		uint16_t namlen;
+		uint16_t minlen;
+
 		if (reclen == 0 ||
 		    reclen < EXT2_DIR_REC_LEN(0) ||
 		    (reclen & EXT2_DIR_ROUND) != 0 ||
 		    (char *)ep + reclen > block1 + blksize - csum_size) {
-			return (EINVAL);
+			error = EINVAL;
+			goto fail;
 		}
-		if (le32toh(ep->e2d_ino) && ep->e2d_namlen) {
-			entry_cnt++;
+		if (le32toh(ep->e2d_ino) != 0) {
+			namlen = ep->e2d_namlen;
+			if (namlen == 0 || namlen > EXT2FS_MAXNAMLEN) {
+				error = EINVAL;
+				goto fail;
+			}
+			minlen = EXT2_DIR_REC_LEN(namlen);
+			if (minlen > reclen ||
+			    (char *)ep + minlen > block1 + blksize - csum_size) {
+				error = EINVAL;
+				goto fail;
+			}
+			if (sort_info <= sort_base) {
+				error = EINVAL;
+				goto fail;
+			}
 			sort_info--;
 			sort_info->h_size = ep->e2d_reclen;
 			sort_info->h_offset = htole16((char *)ep - block1);
 			ext2_htree_hash(ep->e2d_name, ep->e2d_namlen,
-			    hash_seed, hash_version,
-			    &sort_info->h_hash, NULL);
-			sort_info->h_hash = htole32(sort_info->h_hash);
+			    hash_seed, hash_version, &hash, NULL);
+			sort_info->h_hash = htole32(hash);
+			entry_cnt++;
 		}
-		ep = (struct ext2fs_direct_2 *)
-		    ((char *)ep + reclen);
+		ep = (struct ext2fs_direct_2 *)((char *)ep + reclen);
 	}
 
-	/*
-	 * Sort directory entry descriptors by name hash value.
-	 */
+	if (entry_cnt < 2) {
+		error = EINVAL;
+		goto fail;
+	}
+
 	qsort(sort_info, entry_cnt, sizeof(struct ext2fs_htree_sort_entry),
 	    ext2_htree_cmp_sort_entry);
 
 	/*
-	 * Count the number of entries to move to directory block 2.
+	 * Count entries to move to block 2. i is the last entry that stays in
+	 * block 1 (index in sort_info, 0-based ascending by hash).
 	 */
 	for (i = entry_cnt - 1; i >= 0; i--) {
-		if (le16toh(sort_info[i].h_size) + size > blksize / 2)
+		uint16_t esz = le16toh(sort_info[i].h_size);
+
+		if (esz == 0) {
+			error = EINVAL;
+			goto fail;
+		}
+		if (size + esz > (int)(blksize / 2))
 			break;
-		size += le16toh(sort_info[i].h_size);
+		size += esz;
+	}
+
+	/*
+	 * There must be at least one entry staying in block 1 and one moving
+	 * to block 2. split_hash is the first hash in block 2.
+	 */
+	if (i < 0 || i >= entry_cnt - 1) {
+		error = EINVAL;
+		goto fail;
 	}
 
 	*split_hash = le32toh(sort_info[i + 1].h_hash);
-
-	/*
-	 * Set collision bit.
-	 */
 	if (*split_hash == le32toh(sort_info[i].h_hash))
 		*split_hash += 1;
 
 	/*
-	 * Move half of directory entries from block 1 to block 2.
+	 * Move selected entries from block 1 to block 2.
 	 */
 	for (k = i + 1; k < entry_cnt; k++) {
 		ep = (struct ext2fs_direct_2 *)((char *)block1 +
@@ -624,51 +1363,62 @@ ext2_htree_split_dirblock(struct inode *ip, char *block1, char *block2,
 		memcpy(dest, ep, entry_len);
 		((struct ext2fs_direct_2 *)dest)->e2d_reclen =
 		    htole16(entry_len);
-		/* Mark directory entry as unused. */
 		ep->e2d_ino = 0;
 		dest += entry_len;
 	}
 	dest -= entry_len;
 
-	/* Shrink directory entries in block 1. */
+	/* Sort descriptors no longer needed */
+	free(sort_base, M_TEMP);
+	sort_base = NULL;
+
+	/*
+	 * Compaction is in-place in block1. memmove is required because the
+	 * destination range can overlap the source when earlier entries were
+	 * removed (ino == 0) or moved to block2.
+	 */
 	last = (struct ext2fs_direct_2 *)block1;
-	entry_len = 0;
 	for (offset = 0; offset < blksize - csum_size; ) {
+		uint16_t reclen;
+
 		ep = (struct ext2fs_direct_2 *)(block1 + offset);
-		entry_len = le16toh(ep->e2d_reclen);
-		/*
-		 * Check for invalid record length that would cause infinite loop
-		 * or point past the end of the block.
-		 */
-		if (entry_len == 0 ||
-		    entry_len < EXT2_DIR_REC_LEN(0) ||
-		    (entry_len & EXT2_DIR_ROUND) != 0 ||
-		    offset + entry_len > blksize - csum_size) {
-			return (EINVAL);
+		reclen = le16toh(ep->e2d_reclen);
+		if (reclen == 0 ||
+		    reclen < EXT2_DIR_REC_LEN(0) ||
+		    (reclen & EXT2_DIR_ROUND) != 0 ||
+		    offset + reclen > blksize - csum_size) {
+			error = EINVAL;
+			goto fail;
 		}
-		offset += entry_len;
-		if (le32toh(ep->e2d_ino)) {
+		offset += reclen;
+		if (le32toh(ep->e2d_ino) != 0) {
+			uint16_t namlen = ep->e2d_namlen;
+			uint16_t minlen = EXT2_DIR_REC_LEN(namlen);
+
+			if (namlen == 0 || namlen > EXT2FS_MAXNAMLEN ||
+			    minlen > reclen ||
+			    (char *)last + minlen > block1 + blksize - csum_size) {
+				error = EINVAL;
+				goto fail;
+			}
+			memmove((void *)last, (void *)ep, minlen);
+			last->e2d_reclen = htole16(minlen);
 			last = (struct ext2fs_direct_2 *)
-			    ((char *)last + entry_len);
-			entry_len = EXT2_DIR_REC_LEN(ep->e2d_namlen);
-			memcpy((void *)last, (void *)ep, entry_len);
-			last->e2d_reclen = htole16(entry_len);
+			    ((char *)last + minlen);
 		}
 	}
+	if ((char *)last >= block1 + blksize - csum_size) {
+		error = EINVAL;
+		goto fail;
+	}
 
-	if (entry_hash >= *split_hash) {
-		/* Add entry to block 2. */
+	if (new_entry_hash >= *split_hash) {
 		ext2_append_entry(block2, blksize,
 		    (struct ext2fs_direct_2 *)dest, entry, csum_size);
-
-		/* Adjust length field of last entry of block 1. */
 		last->e2d_reclen = htole16(block1 + blksize - (char *)last -
 		    csum_size);
 	} else {
-		/* Add entry to block 1. */
 		ext2_append_entry(block1, blksize, last, entry, csum_size);
-
-		/* Adjust length field of last entry of block 2. */
 		((struct ext2fs_direct_2 *)dest)->e2d_reclen =
 		    htole16(block2 + blksize - dest - csum_size);
 	}
@@ -679,7 +1429,13 @@ ext2_htree_split_dirblock(struct inode *ip, char *block1, char *block2,
 	}
 
 	return (0);
+
+fail:
+	if (sort_base != NULL)
+		free(sort_base, M_TEMP);
+	return (error);
 }
+
 
 /*
  * Create an HTree index for a directory
@@ -700,15 +1456,20 @@ ext2_htree_create_index(struct vnode *vp, struct componentname *cnp,
 	uint8_t hash_version;
 	char *buf1 = NULL;
 	char *buf2 = NULL;
+	char *orig_block0 = NULL;
+	uint64_t orig_i_size;
 	int error = 0;
+	int trunc_error;
 
 	dp = VTOI(vp);
 	fs = dp->i_e2fs->e2fs;
 	m_fs = dp->i_e2fs;
 	blksize = m_fs->e2fs_bsize;
+	orig_i_size = dp->i_size;
 
 	buf1 = malloc(blksize, M_TEMP, M_WAITOK | M_ZERO);
 	buf2 = malloc(blksize, M_TEMP, M_WAITOK | M_ZERO);
+	orig_block0 = malloc(blksize, M_TEMP, M_WAITOK);
 
 	if ((error = ext2_blkatoff(vp, 0, NULL, &bp)) != 0)
 		goto out;
@@ -725,10 +1486,13 @@ ext2_htree_create_index(struct vnode *vp, struct componentname *cnp,
 		    ((char *)ep + le16toh(ep->e2d_reclen));
 	ep->e2d_reclen = htole16(buf1 + blksize - (char *)ep);
 
-	dp->i_flag |= IN_E3INDEX;
+	/*
+	 * Save original block 0 contents so we can restore it on failure.
+	 */
+	memcpy(orig_block0, bp->b_data, blksize);
 
 	/*
-	 * Initialize index root.
+	 * Initialize index root in memory.
 	 */
 	dotdot->e2d_reclen = htole16(blksize - EXT2_DIR_REC_LEN(1));
 	memset(&root->h_info, 0, sizeof(root->h_info));
@@ -755,7 +1519,57 @@ ext2_htree_create_index(struct vnode *vp, struct componentname *cnp,
 	ext2_htree_insert_entry(&info, split_hash, 2);
 
 	/*
-	 * Write directory block 0.
+	 * Append directory blocks 1 and 2 FIRST, before writing root block 0.
+	 * This ensures that if an append fails, the root (which references
+	 * both blocks) has not been persisted yet, avoiding dangling references.
+	 * The IN_E3INDEX flag is set only after root conversion is committed.
+	 * On failure after appends, truncate back to the original size and
+	 * restore block 0 to avoid leaving a partially converted directory.
+	 */
+	ext2_dirent_csum_set(dp, (struct ext2fs_direct_2 *)buf1);
+	error = ext2_htree_append_block(vp, buf1, cnp, blksize);
+	if (error) {
+		/*
+		 * First append failed. The append may have extended i_size and
+		 * allocated a block. Restore block 0 (though it's unmodified on
+		 * disk) and truncate to the original size.
+		 */
+		if (bp != NULL) {
+			memcpy(bp->b_data, orig_block0, blksize);
+			brelse(bp);
+			bp = NULL;
+		}
+		trunc_error = ext2_truncate(vp, (off_t)orig_i_size, IO_SYNC,
+		    cnp->cn_cred, curthread);
+		if (trunc_error)
+			error = trunc_error;
+		goto out;
+	}
+	ext2_dirent_csum_set(dp, (struct ext2fs_direct_2 *)buf2);
+	error = ext2_htree_append_block(vp, buf2, cnp, blksize);
+	if (error) {
+		/*
+		 * First append succeeded, second failed. Restore block 0 to the
+		 * original linear directory, then truncate to remove the first
+		 * leaf block. Release the root buffer before truncate to avoid
+		 * lock conflicts.
+		 */
+		if (bp != NULL) {
+			memcpy(bp->b_data, orig_block0, blksize);
+			brelse(bp);
+			bp = NULL;
+		}
+		trunc_error = ext2_truncate(vp, (off_t)orig_i_size, IO_SYNC,
+		    cnp->cn_cred, curthread);
+		if (trunc_error)
+			error = trunc_error;
+		goto out;
+	}
+
+	/*
+	 * Now write directory block 0 (root) which points to blocks 1 and 2.
+	 * Both bdwrite() and bwrite() release the buffer; clear bp so out:
+	 * does not brelse() it again.
 	 */
 	ext2_dx_csum_set(dp, (struct ext2fs_direct_2 *)bp->b_data);
 	if (DOINGASYNC(vp)) {
@@ -764,33 +1578,43 @@ ext2_htree_create_index(struct vnode *vp, struct componentname *cnp,
 	} else {
 		error = bwrite(bp);
 	}
+	bp = NULL;
 	dp->i_flag |= IN_CHANGE | IN_UPDATE;
-	if (error)
+	if (error != 0) {
+		/*
+		 * Root write failed after both appends succeeded. The root
+		 * buffer has been released by bwrite()/bdwrite(); it may have
+		 * partially persisted the HTree root. Re-read block 0, restore
+		 * the original linear directory, write it synchronously, then
+		 * truncate both leaf blocks to restore the original linear
+		 * directory. Preserve the original write error.
+		 */
+		int write_error = error;
+		error = ext2_blkatoff(vp, 0, NULL, &bp);
+		if (error == 0) {
+			memcpy(bp->b_data, orig_block0, blksize);
+			ext2_dirent_csum_set(dp, (struct ext2fs_direct_2 *)bp->b_data);
+			error = bwrite(bp);
+			bp = NULL;
+		}
+		trunc_error = ext2_truncate(vp, (off_t)orig_i_size, IO_SYNC,
+		    cnp->cn_cred, curthread);
+		if (trunc_error)
+			error = trunc_error;
+		if (error == 0)
+			error = write_error;
 		goto out;
+	}
+	if (error == 0)
+		dp->i_flag |= IN_E3INDEX;
 
-	/*
-	 * Write directory block 1.
-	 */
-	ext2_dirent_csum_set(dp, (struct ext2fs_direct_2 *)buf1);
-	error = ext2_htree_append_block(vp, buf1, cnp, blksize);
-	if (error)
-		goto out1;
-
-	/*
-	 * Write directory block 2.
-	 */
-	ext2_dirent_csum_set(dp, (struct ext2fs_direct_2 *)buf2);
-	error = ext2_htree_append_block(vp, buf2, cnp, blksize);
-
-	free(buf1, M_TEMP);
-	free(buf2, M_TEMP);
-	return (error);
 out:
 	if (bp != NULL)
 		brelse(bp);
 out1:
 	free(buf1, M_TEMP);
 	free(buf2, M_TEMP);
+	free(orig_block0, M_TEMP);
 	return (error);
 }
 
@@ -801,25 +1625,22 @@ int
 ext2_htree_add_entry(struct vnode *dvp, struct ext2fs_direct_2 *entry,
     struct componentname *cnp)
 {
-	struct ext2fs_htree_entry *entries, *leaf_node;
 	struct ext2fs_htree_lookup_info info;
+	struct ext2fs_htree_entry *leaf_node;
 	struct buf *bp = NULL;
 	struct ext2fs *fs;
 	struct m_ext2fs *m_fs;
 	struct inode *ip;
-	uint16_t ent_num;
 	uint32_t dirhash, split_hash;
-	uint32_t blksize, blknum;
-	uint64_t cursize, dirsize;
+	uint32_t blksize, blknum, newblk;
+	uint64_t cursize;
 	uint32_t hash_seed[4];
 	uint8_t hash_version;
 	char *newdirblock = NULL;
-	char *newidxblock = NULL;
-	struct ext2fs_htree_node *dst_node;
-	struct ext2fs_htree_entry *dst_entries;
-	struct ext2fs_htree_entry *root_entires;
-	struct buf *dst_bp = NULL;
-	int error, write_bp = 0, write_dst_bp = 0, write_info = 0;
+	int error = 0;
+	int leaf_moved;
+	int info_initialized = 0;
+	int write_bp_done = 0;
 
 	ip = VTOI(dvp);
 	m_fs = ip->i_e2fs;
@@ -827,160 +1648,97 @@ ext2_htree_add_entry(struct vnode *dvp, struct ext2fs_direct_2 *entry,
 	blksize = m_fs->e2fs_bsize;
 
 	if (ip->i_count != 0)
-		return ext2_add_entry(dvp, entry);
+		return (ext2_add_entry(dvp, entry));
 
-	/* Target directory block is full, split it */
 	memset(&info, 0, sizeof(info));
 	error = ext2_htree_find_leaf(ip, entry->e2d_name, entry->e2d_namlen,
 	    &dirhash, &hash_version, &info);
-	if (error)
+	if (error != 0)
 		return (error);
+	info_initialized = 1;
 
-	entries = info.h_levels[info.h_levels_num - 1].h_entries;
-	ent_num = ext2_htree_get_count(entries);
-	if (ent_num == ext2_htree_get_limit(entries)) {
-		/* Split the index node. */
-		root_entires = info.h_levels[0].h_entries;
-		newidxblock = malloc(blksize, M_TEMP, M_WAITOK | M_ZERO);
-		dst_node = (struct ext2fs_htree_node *)newidxblock;
-		memset(&dst_node->h_fake_dirent, 0,
-		    sizeof(dst_node->h_fake_dirent));
-		dst_node->h_fake_dirent.e2d_reclen = htole16(blksize);
+	{
+		struct ext2fs_htree_root *r;
+		int need_growth = 1;
+		int i;
 
-		cursize = roundup(ip->i_size, blksize);
-		dirsize = cursize + blksize;
-		blknum = dirsize / blksize - 1;
-		ext2_dx_csum_set(ip, (struct ext2fs_direct_2 *)newidxblock);
-		error = ext2_htree_append_block(dvp, newidxblock,
-		    cnp, blksize);
-		if (error)
-			goto finish;
-		error = ext2_blkatoff(dvp, cursize, NULL, &dst_bp);
-		if (error)
-			goto finish;
-		dst_node = (struct ext2fs_htree_node *)dst_bp->b_data;
-		dst_entries = dst_node->h_entries;
-
-		if (info.h_levels_num == 2) {
-			uint16_t src_ent_num, dst_ent_num;
-
-			if (ext2_htree_get_count(root_entires) ==
-			    ext2_htree_get_limit(root_entires)) {
-				SDT_PROBE2(ext2fs, , trace, htree, 1,
-				    "directory index is full");
+		r = (struct ext2fs_htree_root *)info.h_levels[0].h_bp->b_data;
+		for (i = (int)info.h_levels_num - 1; i >= 0; i--) {
+			uint16_t c = ext2_htree_get_count(
+			    info.h_levels[i].h_entries);
+			uint16_t l = ext2_htree_get_limit(
+			    info.h_levels[i].h_entries);
+			if (c > l) {
 				error = EIO;
 				goto finish;
 			}
-
-			src_ent_num = ent_num / 2;
-			dst_ent_num = ent_num - src_ent_num;
-			split_hash = ext2_htree_get_hash(entries + src_ent_num);
-
-			/* Move half of index entries to the new index node */
-			memcpy(dst_entries, entries + src_ent_num,
-			    dst_ent_num * sizeof(struct ext2fs_htree_entry));
-			ext2_htree_set_count(entries, src_ent_num);
-			ext2_htree_set_count(dst_entries, dst_ent_num);
-			ext2_htree_set_limit(dst_entries,
-			    ext2_htree_node_limit(ip));
-
-			if (info.h_levels[1].h_entry >= entries + src_ent_num) {
-				struct buf *tmp = info.h_levels[1].h_bp;
-
-				info.h_levels[1].h_bp = dst_bp;
-				dst_bp = tmp;
-
-				info.h_levels[1].h_entry =
-				    info.h_levels[1].h_entry -
-				    (entries + src_ent_num) +
-				    dst_entries;
-				info.h_levels[1].h_entries = dst_entries;
+			if (c < l) {
+				need_growth = 0;
+				break;
 			}
-			ext2_htree_insert_entry_to_level(&info.h_levels[0],
-			    split_hash, blknum);
-
-			/* Write new index node to disk */
-			ext2_dx_csum_set(ip,
-			    (struct ext2fs_direct_2 *)dst_bp->b_data);
-			error = bwrite(dst_bp);
-			ip->i_flag |= IN_CHANGE | IN_UPDATE;
-			if (error)
-				goto finish;
-			write_dst_bp = 1;
-		} else {
-			/* Create second level for htree index */
-			struct ext2fs_htree_root *idx_root;
-
-			memcpy(dst_entries, entries,
-			    ent_num * sizeof(struct ext2fs_htree_entry));
-			ext2_htree_set_limit(dst_entries,
-			    ext2_htree_node_limit(ip));
-
-			idx_root = (struct ext2fs_htree_root *)
-			    info.h_levels[0].h_bp->b_data;
-			idx_root->h_info.h_ind_levels = 1;
-
-			ext2_htree_set_count(entries, 1);
-			ext2_htree_set_block(entries, blknum);
-
-			info.h_levels_num = 2;
-			info.h_levels[1].h_entries = dst_entries;
-			info.h_levels[1].h_entry = info.h_levels[0].h_entry -
-			    info.h_levels[0].h_entries + dst_entries;
-			info.h_levels[1].h_bp = dst_bp;
-			dst_bp = NULL;
+		}
+		if (need_growth &&
+		    r->h_info.h_ind_levels >= EXT2_HTREE_MAX_LEVELS - 1) {
+			error = ENOSPC;
+			goto finish;
 		}
 	}
 
 	leaf_node = info.h_levels[info.h_levels_num - 1].h_entry;
 	blknum = ext2_htree_get_block(leaf_node);
-	error = ext2_blkatoff(dvp, blknum * blksize, NULL, &bp);
-	if (error)
+	error = ext2_blkatoff(dvp, (off_t)blknum * blksize, NULL, &bp);
+	if (error != 0)
 		goto finish;
 
-	/* Split target directory block */
 	newdirblock = malloc(blksize, M_TEMP, M_WAITOK | M_ZERO);
 	ext2_get_hash_seed(fs, hash_seed);
-	error = ext2_htree_split_dirblock(ip, (char *)bp->b_data, newdirblock, blksize,
-	    hash_seed, hash_version, &split_hash, entry);
-	if (error)
+	error = ext2_htree_split_dirblock(ip, (char *)bp->b_data, newdirblock,
+	    blksize, hash_seed, hash_version, &split_hash, entry);
+	if (error != 0)
 		goto finish;
+
+	leaf_moved = (dirhash >= split_hash) ? 1 : 0;
+
+	/*
+	 * New leaf block number is the next directory block appended by
+	 * ext2_htree_append_block. Index splits/growth may append index blocks
+	 * first; compute the new leaf block number from the final append point
+	 * by appending index metadata in-memory state via upward split after we
+	 * know the leaf block number. To keep ordering defensible, we:
+	 * 1) append the new leaf directory block,
+	 * 2) insert/split index nodes (may append index blocks),
+	 * 3) bwrite the original leaf directory block,
+	 * 4) write modified index buffers.
+	 * Appended blocks are not rolled back on later failure.
+	 */
 	cursize = roundup(ip->i_size, blksize);
-	dirsize = cursize + blksize;
-	blknum = dirsize / blksize - 1;
+	newblk = (uint32_t)(cursize / blksize);
 
-	/* Add index entry for the new directory block */
-	ext2_htree_insert_entry(&info, split_hash, blknum);
-
-	/* Write the new directory block to the end of the directory */
 	ext2_dirent_csum_set(ip, (struct ext2fs_direct_2 *)newdirblock);
 	error = ext2_htree_append_block(dvp, newdirblock, cnp, blksize);
-	if (error)
+	if (error != 0)
 		goto finish;
 
-	/* Write the target directory block */
+	error = ext2_htree_split_index_upward(ip, dvp, &info, split_hash,
+	    newblk, leaf_moved, cnp);
+	if (error != 0)
+		goto finish;
+
 	ext2_dirent_csum_set(ip, (struct ext2fs_direct_2 *)bp->b_data);
 	error = bwrite(bp);
 	ip->i_flag |= IN_CHANGE | IN_UPDATE;
-	if (error)
+	write_bp_done = 1;
+	bp = NULL;
+	if (error != 0)
 		goto finish;
-	write_bp = 1;
 
-	/* Write the index block */
 	error = ext2_htree_writebuf(ip, &info);
-	if (!error)
-		write_info = 1;
 
 finish:
-	if (dst_bp != NULL && !write_dst_bp)
-		brelse(dst_bp);
-	if (bp != NULL && !write_bp)
+	if (bp != NULL && !write_bp_done)
 		brelse(bp);
-	if (newdirblock != NULL)
-		free(newdirblock, M_TEMP);
-	if (newidxblock != NULL)
-		free(newidxblock, M_TEMP);
-	if (!write_info)
+	free(newdirblock, M_TEMP);
+	if (info_initialized)
 		ext2_htree_release(&info);
 	return (error);
 }
