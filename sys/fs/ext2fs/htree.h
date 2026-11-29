@@ -94,9 +94,60 @@ struct ext2fs_htree_lookup_level {
 	struct ext2fs_htree_entry *h_entry;
 };
 
+/*
+ * HTree invariants
+ * ================
+ *
+ * Depth / array layout:
+ * - EXT2_HTREE_MAX_LEVELS is 4 index-node slots in h_levels[].
+ * - h_levels[0] is the root; h_levels[1..3] are intermediate index nodes.
+ * - The leaf directory block is reached through the selected entry of the
+ *   final index node and is not another h_levels[] element.
+ * - On-disk h_ind_levels values supported are 0..3.
+ * - h_levels_num is always in [1, EXT2_HTREE_MAX_LEVELS].
+ * - Root growth is rejected when h_ind_levels is already 3.
+ *
+ * Lookup path:
+ * - Every active h_levels[i] represents exactly one index node.
+ * - h_bp identifies the buffer containing that node.
+ * - h_entries points inside h_bp->b_data at that node's entries.
+ * - h_entry points to one entry inside h_entries.
+ * - h_entry must be the child on the path to the target directory leaf.
+ * - These three pointers always describe the same node.
+ *
+ * Entry-0 hash:
+ * - The first entry in each index node has an implicit hash.
+ * - Its block pointer is stored; its hash is not independently stored
+ *   because the count/limit overlay occupies the first entry's hash bytes.
+ * - Only entries starting at index 1 have explicit separator hashes.
+ * - The implicit hash of a child node is inherited from its parent separator.
+ *
+ * Separator hashes:
+ * - Every explicit separator hash identifies the lower boundary of the
+ *   corresponding child.
+ * - A sibling's separator is derived from the first entry moved into it.
+ * - The original node retains its original lower boundary.
+ * - Parent insertion uses the structural split position, not a global hash scan.
+ * - Hash collision bits are preserved by the HTree hash/collision convention.
+ *
+ * Buffer ownership:
+ * - h_levels[] is the active traversal path only.
+ * - h_dirty[] is the explicit set of modified index buffers awaiting writeback.
+ * - A buffer is registered in h_dirty[] exactly once while it needs writeback.
+ * - writebuf() sets checksums, writes dirty buffers with bwrite(), clears any
+ *   matching h_levels pointers, and clears the dirty set.
+ * - release() releases any remaining h_levels buffers not already consumed.
+ * - No buffer is written or released twice.
+ * - No pointer into bp->b_data is used after bwrite()/brelse()/ownership transfer.
+ */
+#define	EXT2_HTREE_MAX_LEVELS	4
+#define	EXT2_HTREE_MAX_DIRTY	16
+
 struct ext2fs_htree_lookup_info {
-	struct ext2fs_htree_lookup_level h_levels[2];
+	struct ext2fs_htree_lookup_level h_levels[EXT2_HTREE_MAX_LEVELS];
 	uint32_t h_levels_num;
+	struct buf *h_dirty[EXT2_HTREE_MAX_DIRTY];
+	uint32_t h_dirty_num;
 };
 
 struct ext2fs_htree_sort_entry {
