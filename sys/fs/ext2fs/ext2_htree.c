@@ -113,6 +113,14 @@ static int	ext2_htree_split_index_upward(struct inode *ip, struct vnode *dvp,
 		    struct ext2fs_htree_lookup_info *info, uint32_t leaf_hash,
 		    uint32_t leaf_blk, int leaf_moved, struct componentname *cnp);
 
+static inline uint8_t
+ext2_htree_max_ind_levels(struct inode *ip)
+{
+	if (EXT2_HAS_INCOMPAT_FEATURE(ip->i_e2fs, EXT2F_INCOMPAT_LARGEDIR))
+		return (EXT2_HTREE_MAX_LEVELS - 1);
+	return (2);
+}
+
 int
 ext2_htree_has_idx(struct inode *ip)
 {
@@ -360,7 +368,7 @@ ext2_htree_find_leaf(struct inode *ip, const char *name, int namelen,
 	    hash_version, &hash_major, &hash_minor);
 	*hash = hash_major;
 
-	if ((levels = rootp->h_info.h_ind_levels) >= EXT2_HTREE_MAX_LEVELS)
+	if ((levels = rootp->h_info.h_ind_levels) > ext2_htree_max_ind_levels(ip))
 		goto error;
 
 	entp = (struct ext2fs_htree_entry *)(((char *)&rootp->h_info) +
@@ -871,9 +879,9 @@ ext2_htree_grow_root(struct inode *ip, struct vnode *dvp,
 		return (EINVAL);
 	root = (struct ext2fs_htree_root *)root_bp->b_data;
 
-	if (root->h_info.h_ind_levels >= EXT2_HTREE_MAX_LEVELS - 1)
+	if (root->h_info.h_ind_levels >= ext2_htree_max_ind_levels(ip))
 		return (ENOSPC);
-	if (info->h_levels_num >= EXT2_HTREE_MAX_LEVELS)
+	if (info->h_levels_num >= ext2_htree_max_ind_levels(ip) + 1)
 		return (ENOSPC);
 
 	old_count = ext2_htree_get_count(root->h_entries);
@@ -994,7 +1002,7 @@ ext2_htree_grow_root(struct inode *ip, struct vnode *dvp,
 	selected_idx = root_child_idx + (child_moved ? 1 : 0);
 	selected_in_b = selected_idx >= first_half;
 
-	if (old_levels_num + 1 > EXT2_HTREE_MAX_LEVELS) {
+	if (old_levels_num > ext2_htree_max_ind_levels(ip)) {
 		error = ENOSPC;
 		goto fail;
 	}
@@ -1122,7 +1130,7 @@ ext2_htree_split_index_upward(struct inode *ip, struct vnode *dvp,
 			}
 		}
 		if (need_growth &&
-		    root->h_info.h_ind_levels >= EXT2_HTREE_MAX_LEVELS - 1)
+		    root->h_info.h_ind_levels >= ext2_htree_max_ind_levels(ip))
 			return (ENOSPC);
 	}
 
@@ -1182,7 +1190,7 @@ ext2_htree_split_index_upward(struct inode *ip, struct vnode *dvp,
 			 * Root full. Check maximum depth before modifying.
 			 */
 			if (root->h_info.h_ind_levels >=
-			    EXT2_HTREE_MAX_LEVELS - 1)
+			    ext2_htree_max_ind_levels(ip))
 				return (ENOSPC);
 			error = ext2_htree_grow_root(ip, dvp, info,
 			    info->h_levels_num == 1 ? -1 : 1,
@@ -1678,7 +1686,7 @@ ext2_htree_add_entry(struct vnode *dvp, struct ext2fs_direct_2 *entry,
 			}
 		}
 		if (need_growth &&
-		    r->h_info.h_ind_levels >= EXT2_HTREE_MAX_LEVELS - 1) {
+		    r->h_info.h_ind_levels >= ext2_htree_max_ind_levels(ip)) {
 			error = ENOSPC;
 			goto finish;
 		}

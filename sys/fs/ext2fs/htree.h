@@ -103,9 +103,11 @@ struct ext2fs_htree_lookup_level {
  * - h_levels[0] is the root; h_levels[1..3] are intermediate index nodes.
  * - The leaf directory block is reached through the selected entry of the
  *   final index node and is not another h_levels[] element.
- * - On-disk h_ind_levels values supported are 0..3.
- * - h_levels_num is always in [1, EXT2_HTREE_MAX_LEVELS].
- * - Root growth is rejected when h_ind_levels is already 3.
+ * - On-disk h_ind_levels values:
+ *   - Without INCOMPAT_LARGEDIR: 0..2 (max 2 intermediate levels).
+ *   - With INCOMPAT_LARGEDIR: 0..3 (max 3 intermediate levels).
+ * - h_levels_num is always in [1, max_ind_levels + 1].
+ * - Root growth is rejected when h_ind_levels reaches the feature-dependent max.
  *
  * Lookup path:
  * - Every active h_levels[i] represents exactly one index node.
