@@ -542,80 +542,117 @@ ext2_htree_split_dirblock(struct inode *ip, char *block1, char *block2,
 	int i, k;
 	uint32_t offset;
 	uint16_t entry_len = 0;
-	uint32_t entry_hash;
+	uint32_t new_entry_hash;
+	uint32_t hash;
 	struct ext2fs_direct_2 *ep, *last;
 	char *dest;
-	struct ext2fs_htree_sort_entry *sort_info;
+	struct ext2fs_htree_sort_entry *sort_info, *sort_base;
+	int error = 0;
 
 	fs = ip->i_e2fs;
 	ep = (struct ext2fs_direct_2 *)block1;
 	dest = block2;
-	sort_info = (struct ext2fs_htree_sort_entry *)
-	    ((char *)block2 + blksize);
 
 	if (EXT2_HAS_RO_COMPAT_FEATURE(fs, EXT2F_ROCOMPAT_METADATA_CKSUM))
 		csum_size = sizeof(struct ext2fs_direct_tail);
 
 	/*
 	 * Calculate name hash value for the entry which is to be added.
+	 * Preserve in new_entry_hash so the final placement decision is correct.
 	 */
 	ext2_htree_hash(entry->e2d_name, entry->e2d_namlen, hash_seed,
-	    hash_version, &entry_hash, NULL);
+	    hash_version, &new_entry_hash, NULL);
 
 	/*
-	 * Fill in directory entry sort descriptors.
+	 * Allocate temporary storage for sort descriptors to avoid overlap
+	 * with destination entries in block2. Maximum entries is (blksize /
+	 * sizeof(ext2fs_htree_sort_entry)) which fits in one block.
+	 */
+	sort_base = malloc(blksize, M_TEMP, M_WAITOK | M_ZERO);
+	sort_info = sort_base + (blksize / sizeof(struct ext2fs_htree_sort_entry));
+
+	/*
+	 * Fill in directory entry sort descriptors. Validate all live entries
+	 * before mutating block2 or compacting block1.
 	 */
 	while ((char *)ep < block1 + blksize - csum_size) {
 		uint16_t reclen = le16toh(ep->e2d_reclen);
-		/*
-		 * Check for invalid record length that would cause infinite loop
-		 * or point past the end of the block.
-		 */
+		uint16_t namlen;
+		uint16_t minlen;
+
 		if (reclen == 0 ||
 		    reclen < EXT2_DIR_REC_LEN(0) ||
 		    (reclen & EXT2_DIR_ROUND) != 0 ||
 		    (char *)ep + reclen > block1 + blksize - csum_size) {
-			return (EINVAL);
+			error = EINVAL;
+			goto fail;
 		}
-		if (le32toh(ep->e2d_ino) && ep->e2d_namlen) {
-			entry_cnt++;
+		if (le32toh(ep->e2d_ino) != 0) {
+			namlen = ep->e2d_namlen;
+			if (namlen == 0 || namlen > EXT2FS_MAXNAMLEN) {
+				error = EINVAL;
+				goto fail;
+			}
+			minlen = EXT2_DIR_REC_LEN(namlen);
+			if (minlen > reclen ||
+			    (char *)ep + minlen > block1 + blksize - csum_size) {
+				error = EINVAL;
+				goto fail;
+			}
+			if (sort_info <= sort_base) {
+				error = EINVAL;
+				goto fail;
+			}
 			sort_info--;
 			sort_info->h_size = ep->e2d_reclen;
 			sort_info->h_offset = htole16((char *)ep - block1);
 			ext2_htree_hash(ep->e2d_name, ep->e2d_namlen,
-			    hash_seed, hash_version,
-			    &sort_info->h_hash, NULL);
-			sort_info->h_hash = htole32(sort_info->h_hash);
+			    hash_seed, hash_version, &hash, NULL);
+			sort_info->h_hash = htole32(hash);
+			entry_cnt++;
 		}
-		ep = (struct ext2fs_direct_2 *)
-		    ((char *)ep + reclen);
+		ep = (struct ext2fs_direct_2 *)((char *)ep + reclen);
 	}
 
-	/*
-	 * Sort directory entry descriptors by name hash value.
-	 */
+	if (entry_cnt < 2) {
+		error = EINVAL;
+		goto fail;
+	}
+
 	qsort(sort_info, entry_cnt, sizeof(struct ext2fs_htree_sort_entry),
 	    ext2_htree_cmp_sort_entry);
 
 	/*
-	 * Count the number of entries to move to directory block 2.
+	 * Count entries to move to block 2. i is the last entry that stays in
+	 * block 1 (index in sort_info, 0-based ascending by hash).
 	 */
 	for (i = entry_cnt - 1; i >= 0; i--) {
-		if (le16toh(sort_info[i].h_size) + size > blksize / 2)
+		uint16_t esz = le16toh(sort_info[i].h_size);
+
+		if (esz == 0) {
+			error = EINVAL;
+			goto fail;
+		}
+		if (size + esz > (int)(blksize / 2))
 			break;
-		size += le16toh(sort_info[i].h_size);
+		size += esz;
+	}
+
+	/*
+	 * There must be at least one entry staying in block 1 and one moving
+	 * to block 2. split_hash is the first hash in block 2.
+	 */
+	if (i < 0 || i >= entry_cnt - 1) {
+		error = EINVAL;
+		goto fail;
 	}
 
 	*split_hash = le32toh(sort_info[i + 1].h_hash);
-
-	/*
-	 * Set collision bit.
-	 */
 	if (*split_hash == le32toh(sort_info[i].h_hash))
 		*split_hash += 1;
 
 	/*
-	 * Move half of directory entries from block 1 to block 2.
+	 * Move selected entries from block 1 to block 2.
 	 */
 	for (k = i + 1; k < entry_cnt; k++) {
 		ep = (struct ext2fs_direct_2 *)((char *)block1 +
@@ -624,51 +661,62 @@ ext2_htree_split_dirblock(struct inode *ip, char *block1, char *block2,
 		memcpy(dest, ep, entry_len);
 		((struct ext2fs_direct_2 *)dest)->e2d_reclen =
 		    htole16(entry_len);
-		/* Mark directory entry as unused. */
 		ep->e2d_ino = 0;
 		dest += entry_len;
 	}
 	dest -= entry_len;
 
-	/* Shrink directory entries in block 1. */
+	/* Sort descriptors no longer needed */
+	free(sort_base, M_TEMP);
+	sort_base = NULL;
+
+	/*
+	 * Compaction is in-place in block1. memmove is required because the
+	 * destination range can overlap the source when earlier entries were
+	 * removed (ino == 0) or moved to block2.
+	 */
 	last = (struct ext2fs_direct_2 *)block1;
-	entry_len = 0;
 	for (offset = 0; offset < blksize - csum_size; ) {
+		uint16_t reclen;
+
 		ep = (struct ext2fs_direct_2 *)(block1 + offset);
-		entry_len = le16toh(ep->e2d_reclen);
-		/*
-		 * Check for invalid record length that would cause infinite loop
-		 * or point past the end of the block.
-		 */
-		if (entry_len == 0 ||
-		    entry_len < EXT2_DIR_REC_LEN(0) ||
-		    (entry_len & EXT2_DIR_ROUND) != 0 ||
-		    offset + entry_len > blksize - csum_size) {
-			return (EINVAL);
+		reclen = le16toh(ep->e2d_reclen);
+		if (reclen == 0 ||
+		    reclen < EXT2_DIR_REC_LEN(0) ||
+		    (reclen & EXT2_DIR_ROUND) != 0 ||
+		    offset + reclen > blksize - csum_size) {
+			error = EINVAL;
+			goto fail;
 		}
-		offset += entry_len;
-		if (le32toh(ep->e2d_ino)) {
+		offset += reclen;
+		if (le32toh(ep->e2d_ino) != 0) {
+			uint16_t namlen = ep->e2d_namlen;
+			uint16_t minlen = EXT2_DIR_REC_LEN(namlen);
+
+			if (namlen == 0 || namlen > EXT2FS_MAXNAMLEN ||
+			    minlen > reclen ||
+			    (char *)last + minlen > block1 + blksize - csum_size) {
+				error = EINVAL;
+				goto fail;
+			}
+			memmove((void *)last, (void *)ep, minlen);
+			last->e2d_reclen = htole16(minlen);
 			last = (struct ext2fs_direct_2 *)
-			    ((char *)last + entry_len);
-			entry_len = EXT2_DIR_REC_LEN(ep->e2d_namlen);
-			memcpy((void *)last, (void *)ep, entry_len);
-			last->e2d_reclen = htole16(entry_len);
+			    ((char *)last + minlen);
 		}
 	}
+	if ((char *)last >= block1 + blksize - csum_size) {
+		error = EINVAL;
+		goto fail;
+	}
 
-	if (entry_hash >= *split_hash) {
-		/* Add entry to block 2. */
+	if (new_entry_hash >= *split_hash) {
 		ext2_append_entry(block2, blksize,
 		    (struct ext2fs_direct_2 *)dest, entry, csum_size);
-
-		/* Adjust length field of last entry of block 1. */
 		last->e2d_reclen = htole16(block1 + blksize - (char *)last -
 		    csum_size);
 	} else {
-		/* Add entry to block 1. */
 		ext2_append_entry(block1, blksize, last, entry, csum_size);
-
-		/* Adjust length field of last entry of block 2. */
 		((struct ext2fs_direct_2 *)dest)->e2d_reclen =
 		    htole16(block2 + blksize - dest - csum_size);
 	}
@@ -679,6 +727,11 @@ ext2_htree_split_dirblock(struct inode *ip, char *block1, char *block2,
 	}
 
 	return (0);
+
+fail:
+	if (sort_base != NULL)
+		free(sort_base, M_TEMP);
+	return (error);
 }
 
 /*
