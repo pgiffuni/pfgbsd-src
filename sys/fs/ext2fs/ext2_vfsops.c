@@ -937,6 +937,14 @@ ext2_mountfs(struct vnode *devvp, struct mount *mp)
 	fs->e2fs_ronly = ronly;	/* ronly is set according to mnt_flags */
 
 	/*
+	 * Initialize mount stat fields before any vnode allocation can occur
+	 * (in particular, before ext2_orphan_recovery() which calls VFS_VGET).
+	 * getnewvnode() copies mp->mnt_stat.f_iosize to vp->v_bufobj.bo_bsize.
+	 */
+	mp->mnt_stat.f_bsize = fs->e2fs_fsize;
+	mp->mnt_stat.f_iosize = fs->e2fs_bsize;
+
+	/*
 	 * If the fs is not mounted read-only, make sure the super block is
 	 * always written back on a sync().
 	 */
