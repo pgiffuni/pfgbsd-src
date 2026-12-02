@@ -81,6 +81,8 @@ static uint64_t ext2_orphan_ninodes(struct m_ext2fs *fs);
 static int ext2_orphan_supported(struct m_ext2fs *fs);
 static int ext2_orphan_valid(struct m_ext2fs *fs, uint32_t ino);
 static int ext2_orphan_unlink(struct inode *ip, uint32_t next);
+static int ext2_orphan_drain(struct ext2mount *ump, const char *context);
+static void ext2_orphan_recovery(struct ext2mount *ump);
 
 /*
  * Total number of inode slots in the filesystem.  Used both to bound the
@@ -144,6 +146,7 @@ ext2_orphan_add(struct inode *ip)
 	if (ip->i_nlink > 0)
 		return (0);
 
+	EXT2_CRASH(EXT2_CRASH_IN_ORPHAN_ADD);
 	EXT2_LOCK(ump);
 	prev = le32toh(fs->e2fs->e3fs_last_orphan);
 	EXT2_UNLOCK(ump);
@@ -158,7 +161,6 @@ ext2_orphan_add(struct inode *ip)
 		return (EINVAL);
 	}
 
-	EXT2_CRASH(EXT2_CRASH_IN_ORPHAN_ADD);
 	EXT2_LOCK(ump);
 	ip->i_dtime = prev;
 	ip->i_flag |= IN_CHANGE;
@@ -281,7 +283,7 @@ ext2_orphan_unlink(struct inode *ip, uint32_t next)
 	if (bound > EXT2_ORPHAN_WALK_MAX)
 		bound = EXT2_ORPHAN_WALK_MAX;
 
-	error = VFS_VGET(ump->um_mountp, cur, LK_EXCLUSIVE, &pvp);
+	error = VFS_VGET(ump->um_mountp, cur, LK_EXCLUSIVE | LK_NOWAIT, &pvp);
 	if (error) {
 		ip->i_flag &= ~IN_ORPHAN_UNLINK;
 		return (error);
@@ -315,8 +317,29 @@ ext2_orphan_unlink(struct inode *ip, uint32_t next)
 		 */
 		vput(pvp);
 		pvp = NULL;
-		if (VFS_VGET(ump->um_mountp, cur, LK_EXCLUSIVE, &pvp) != 0)
+		/*
+		 * Use LK_NOWAIT to avoid blocking on a vnode we might already
+		 * hold locked (e.g., due to a cycle in the orphan chain or
+		 * because we're re-locking a directory from ext2_rmdir()).
+		 * If the vnode is busy, the chain is corrupt or we're
+		 * re-entering; return an error rather than silently skipping.
+		 */
+		error = VFS_VGET(ump->um_mountp, cur, LK_EXCLUSIVE | LK_NOWAIT, &pvp);
+		if (error == EBUSY) {
+			/*
+			 * The vnode is already locked by us (recursion on a
+			 * cycle or concurrent re-lock).  Cannot proceed safely;
+			 * return an error rather than silently skipping.
+			 */
+			error = EBUSY;
 			break;
+		}
+		if (error)
+			break;
+		/*
+		 * Mark the vnode as being processed to suppress recursive
+		 * orphan cleanup via ext2_inactive().
+		 */
 		VTOI(pvp)->i_flag |= IN_ORPHAN_UNLINK;
 		pip = VTOI(pvp);
 	}
@@ -463,7 +486,19 @@ ext2_orphan_drain(struct ext2mount *ump, const char *context)
 			    (uintmax_t)n);
 			break;
 		}
-		if (VFS_VGET(mp, ino, LK_EXCLUSIVE, &vp) != 0) {
+		/*
+		 * Use LK_NOWAIT to avoid blocking on a vnode we might already
+		 * hold locked (e.g., due to a cycle in the orphan chain).
+		 * If the vnode is busy, the chain is corrupt; return error.
+		 */
+		error = VFS_VGET(mp, ino, LK_EXCLUSIVE | LK_NOWAIT, &vp);
+		if (error == EBUSY) {
+			printf("ext2fs: %s: orphan inode %u busy, "
+			    "stopping at entry %ju\n", context, ino,
+			    (uintmax_t)n);
+			break;
+		}
+		if (error) {
 			printf("ext2fs: %s: orphan inode %u unreadable, "
 			    "stopping at entry %ju\n", context, ino,
 			    (uintmax_t)n);
