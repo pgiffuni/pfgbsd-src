@@ -73,8 +73,8 @@
 static uint64_t ext2_orphan_ninodes(struct m_ext2fs *fs);
 static int ext2_orphan_valid(struct m_ext2fs *fs, uint32_t ino);
 static int ext2_orphan_unlink(struct inode *ip, uint32_t next);
-static int ext2_orphan_drain(struct ext2mount *ump, const char *context);
-static void ext2_orphan_recovery(struct ext2mount *ump);
+void ext2_orphan_drain(struct ext2mount *ump, const char *context);
+void ext2_orphan_recovery(struct ext2mount *ump);
 
 /*
  * Total number of inode slots in the filesystem.  Used both to bound the
