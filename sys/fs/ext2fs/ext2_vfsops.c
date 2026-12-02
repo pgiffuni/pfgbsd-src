@@ -1336,6 +1336,13 @@ ext2_vget(struct mount *mp, ino_t ino, int flags, struct vnode **vpp)
 	}
 
 	/*
+	 * The vnode is now fully initialized with type and operations.
+	 * Mark it constructed before any further operations that may
+	 * need to dispose of it via vput().
+	 */
+	vn_set_state(vp, VSTATE_CONSTRUCTED);
+
+	/*
 	 * Reject free inodes (nlink=0, dtime=0 on disk).
 	 * These have i_mode=0 and v_type=VNON. A directory entry
 	 * pointing to a free inode is a filesystem inconsistency;
@@ -1351,7 +1358,6 @@ ext2_vget(struct mount *mp, ino_t ino, int flags, struct vnode **vpp)
 	 * Finish inode initialization.
 	 */
 
-	vn_set_state(vp, VSTATE_CONSTRUCTED);
 	*vpp = vp;
 	return (0);
 }
