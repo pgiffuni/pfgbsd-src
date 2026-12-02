@@ -1237,8 +1237,17 @@ ext2_vget(struct mount *mp, ino_t ino, int flags, struct vnode **vpp)
 
 	td = curthread;
 	error = vfs_hash_get(mp, ino, flags, td, vpp, NULL, NULL);
-	if (error || *vpp != NULL)
+	if (error)
 		return (error);
+	if (*vpp != NULL) {
+		struct vnode *vp = *vpp;
+		if (vp->v_type == VNON || VN_IS_DOOMED(vp)) {
+			vput(vp);
+			*vpp = NULL;
+			return (ESTALE);
+		}
+		return (0);
+	}
 
 	ump = VFSTOEXT2(mp);
 	ip = malloc(sizeof(struct inode), M_EXT2NODE, M_WAITOK | M_ZERO);
@@ -1348,11 +1357,12 @@ ext2_vget(struct mount *mp, ino_t ino, int flags, struct vnode **vpp)
 	 * pointing to a free inode is a filesystem inconsistency;
 	 * fail the lookup rather than panicking in cache_enter().
 	 *
-	 * Remove from hash before vput() to avoid a race where another
-	 * thread finds the VNON vnode via vfs_hash_get().
+	 * Mark the vnode doomed so concurrent hash lookups that
+	 * already hold a reference will not return it.  vgone()
+	 * initiates reclaim; vput() drops our reference.
 	 */
 	if (vp->v_type == VNON) {
-		vfs_hash_remove(vp);
+		vgone(vp);
 		vput(vp);
 		*vpp = NULL;
 		return (ESTALE);
