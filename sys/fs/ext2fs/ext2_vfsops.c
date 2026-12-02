@@ -1347,8 +1347,12 @@ ext2_vget(struct mount *mp, ino_t ino, int flags, struct vnode **vpp)
 	 * These have i_mode=0 and v_type=VNON. A directory entry
 	 * pointing to a free inode is a filesystem inconsistency;
 	 * fail the lookup rather than panicking in cache_enter().
+	 *
+	 * Remove from hash before vput() to avoid a race where another
+	 * thread finds the VNON vnode via vfs_hash_get().
 	 */
 	if (vp->v_type == VNON) {
+		vfs_hash_remove(vp);
 		vput(vp);
 		*vpp = NULL;
 		return (ESTALE);
