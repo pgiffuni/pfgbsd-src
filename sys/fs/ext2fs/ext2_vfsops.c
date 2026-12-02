@@ -1277,6 +1277,7 @@ ext2_vget(struct mount *mp, ino_t ino, int flags, struct vnode **vpp)
 		 * list by vput().
 		 */
 		brelse(bp);
+		vgone(vp);
 		vput(vp);
 		*vpp = NULL;
 		return (error);
@@ -1286,6 +1287,7 @@ ext2_vget(struct mount *mp, ino_t ino, int flags, struct vnode **vpp)
 	    EXT2_INODE_SIZE(fs) * ino_to_fsbo(fs, ino)), ip);
 	if (error) {
 		brelse(bp);
+		vgone(vp);
 		vput(vp);
 		*vpp = NULL;
 		return (error);
@@ -1315,6 +1317,7 @@ ext2_vget(struct mount *mp, ino_t ino, int flags, struct vnode **vpp)
 	ext2_print_inode(ip);
 	error = ext4_ext_walk(ip);
 	if (error) {
+		vgone(vp);
 		vput(vp);
 		*vpp = NULL;
 		return (error);
@@ -1326,10 +1329,18 @@ ext2_vget(struct mount *mp, ino_t ino, int flags, struct vnode **vpp)
 	 * Note that the underlying vnode may have changed.
 	 */
 	if ((error = ext2_vinit(mp, &ext2_fifoops, &vp)) != 0) {
+		vgone(vp);
 		vput(vp);
 		*vpp = NULL;
 		return (error);
 	}
+
+	/*
+	 * The vnode is now fully initialized with type and operations.
+	 * Mark it constructed before any further operations that may
+	 * need to dispose of it via vput().
+	 */
+	vn_set_state(vp, VSTATE_CONSTRUCTED);
 
 	/*
 	 * Reject free inodes (nlink=0, dtime=0 on disk).
@@ -1347,7 +1358,6 @@ ext2_vget(struct mount *mp, ino_t ino, int flags, struct vnode **vpp)
 	 * Finish inode initialization.
 	 */
 
-	vn_set_state(vp, VSTATE_CONSTRUCTED);
 	*vpp = vp;
 	return (0);
 }
