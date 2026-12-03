@@ -64,13 +64,6 @@
 #include <fs/ext2fs/ext2_softdep.h>
 
 /*
- * Revision level from which ext2fs itself stopped maintaining an orphan
- * list.  ext4 has its own orphan file, so s_last_orphan is dead weight
- * there and must not be written.
- */
-#define	EXT2_REV_EXT4	0x40000
-
-/*
  * Hard ceiling on the number of entries walked before a chain is declared
  * corrupt.  A well-formed list cannot be longer than the inode table, so
  * anything at or above this is a symptom rather than a filesystem state.
@@ -78,7 +71,6 @@
 #define	EXT2_ORPHAN_WALK_MAX	1048576
 
 static uint64_t ext2_orphan_ninodes(struct m_ext2fs *fs);
-static int ext2_orphan_supported(struct m_ext2fs *fs);
 static int ext2_orphan_valid(struct m_ext2fs *fs, uint32_t ino);
 static int ext2_orphan_unlink(struct inode *ip, uint32_t next);
 void ext2_orphan_drain(struct ext2mount *ump, const char *context);
@@ -93,16 +85,6 @@ ext2_orphan_ninodes(struct m_ext2fs *fs)
 {
 
 	return ((uint64_t)fs->e2fs_ipg * fs->e2fs_gcount);
-}
-
-/*
- * Whether this filesystem keeps an orphan list at all.
- */
-static int
-ext2_orphan_supported(struct m_ext2fs *fs)
-{
-
-	return (le32toh(fs->e2fs->e2fs_rev) < EXT2_REV_EXT4);
 }
 
 /*
@@ -141,7 +123,7 @@ ext2_orphan_add(struct inode *ip)
 	fs = ip->i_e2fs;
 	ump = ip->i_ump;
 
-	if (fs->e2fs_ronly || !ext2_orphan_supported(fs))
+	if (fs->e2fs_ronly)
 		return (0);
 	if (ip->i_nlink > 0)
 		return (0);
@@ -389,7 +371,7 @@ ext2_orphan_release(struct inode *ip)
 
 	if (ip->i_nlink > 0)
 		return (0);
-	if (fs->e2fs_ronly || !ext2_orphan_supported(fs))
+	if (fs->e2fs_ronly)
 		return (0);
 
 	EXT2_CRASH(EXT2_CRASH_IN_ORPHAN_TRUNC);
@@ -467,7 +449,7 @@ ext2_orphan_drain(struct ext2mount *ump, const char *context)
 	fs = ump->um_e2fs;
 	mp = ump->um_mountp;
 
-	if (fs->e2fs_ronly || !ext2_orphan_supported(fs))
+	if (fs->e2fs_ronly)
 		return;
 
 	bound = ext2_orphan_ninodes(fs);
@@ -588,9 +570,6 @@ ext2_orphan_recovery(struct ext2mount *ump)
 	uint32_t ino;
 
 	fs = ump->um_e2fs;
-
-	if (!ext2_orphan_supported(fs))
-		return;
 
 	EXT2_LOCK(ump);
 	ino = le32toh(fs->e2fs->e3fs_last_orphan);
