@@ -884,6 +884,26 @@ ext2_reload(struct mount *mp, struct thread *td)
 	}
 
 	/*
+	 * Validate invariant fields - these must not change during growth.
+	 * Compare the newly read superblock with the current one.
+	 */
+	if (bcmp(fs->e2fs->e2fs_uuid, es->e2fs_uuid, sizeof(es->e2fs_uuid)) != 0 ||
+	    fs->e2fs->e2fs_log_bsize != es->e2fs_log_bsize ||
+	    fs->e2fs->e2fs_log_fsize != es->e2fs_log_fsize ||
+	    fs->e2fs->e2fs_bpg != es->e2fs_bpg ||
+	    fs->e2fs->e2fs_fpg != es->e2fs_fpg ||
+	    fs->e2fs->e2fs_ipg != es->e2fs_ipg ||
+	    fs->e2fs->e2fs_inode_size != es->e2fs_inode_size ||
+	    fs->e2fs->e3fs_desc_size != es->e3fs_desc_size ||
+	    fs->e2fs->e2fs_features_compat != es->e2fs_features_compat ||
+	    fs->e2fs->e2fs_features_incompat != es->e2fs_features_incompat ||
+	    fs->e2fs->e2fs_features_rocompat != es->e2fs_features_rocompat ||
+	    fs->e2fs->e3fs_def_hash_version != es->e3fs_def_hash_version) {
+		brelse(bp);
+		return (EINVAL); /* Invariant geometry fields changed */
+	}
+
+	/*
 	 * Initialize scratch superblock with the newly read superblock.
 	 */
 	bcopy(bp->b_data, &scratch_es, sizeof(struct ext2fs));
@@ -947,6 +967,13 @@ ext2_reload(struct mount *mp, struct thread *td)
 	old_gcount = fs->e2fs_gcount;
 
 	/*
+	 * Commit the new geometry under EXT2_LOCK to prevent
+	 * concurrent readers from observing partial updates.
+	 */
+	ump = VFSTOEXT2(mp);
+	EXT2_LOCK(ump);
+
+	/*
 	 * Copy the validated superblock (may have been modified by
 	 * ext2_compute_sb_data, e.g. hash flags).
 	 */
@@ -973,16 +1000,8 @@ ext2_reload(struct mount *mp, struct thread *td)
 	fs->e2fs_maxfilesize = scratch.e2fs_maxfilesize;
 
 	/*
-	 * Swap descriptor array and contigdirs atomically.
-	 * Use atomic store for pointer and release store for count.
-	 * Pointer must be published before count to establish
-	 * release/acquire ordering with readers.
-	 */
-	atomic_store_rel_ptr((uintptr_t *)&fs->e2fs_gd, (uintptr_t)scratch.e2fs_gd);
-	atomic_store_rel_32(&fs->e2fs_gcount, scratch.e2fs_gcount);
-
-	/*
-	 * Swap cluster summary arrays.
+	 * Swap cluster summary arrays BEFORE atomic publication
+	 * to avoid use-after-free of old arrays.
 	 */
 	if (fs->e2fs_contigsumsize > 0) {
 		ext2_free_clustersum(fs, old_gcount);
@@ -995,6 +1014,16 @@ ext2_reload(struct mount *mp, struct thread *td)
 	 */
 	free(fs->e2fs_contigdirs, M_EXT2MNT);
 	fs->e2fs_contigdirs = scratch.e2fs_contigdirs;
+
+	/*
+	 * Swap descriptor array and group count atomically.
+	 * Pointer published before count to establish release/acquire
+	 * ordering with readers that use ext2_gd_load().
+	 */
+	atomic_store_rel_ptr((uintptr_t *)&fs->e2fs_gd, (uintptr_t)scratch.e2fs_gd);
+	atomic_store_rel_32(&fs->e2fs_gcount, scratch.e2fs_gcount);
+
+	EXT2_UNLOCK(ump);
 
 	/*
 	 * Add old descriptor array to retired list for later reclamation.
@@ -1296,10 +1325,11 @@ ext2_statfs(struct mount *mp, struct statfs *sbp)
 	if (le16toh(fs->e2fs->e2fs_magic) != E2FS_MAGIC)
 		panic("ext2_statfs");
 
+	EXT2_LOCK(ump);
 	/*
 	 * Acquire-load the group count for a consistent snapshot.
 	 */
-	gcount = atomic_load_acq_32(&fs->e2fs_gcount);
+	gcount = fs->e2fs_gcount;
 
 	/*
 	 * Compute the overhead (FS structures)
@@ -1339,6 +1369,7 @@ ext2_statfs(struct mount *mp, struct statfs *sbp)
 	sbp->f_bavail = sbp->f_bfree - fs->e2fs_rbcount;
 	sbp->f_files = le32toh(fs->e2fs->e2fs_icount);
 	sbp->f_ffree = fs->e2fs_ficount;
+	EXT2_UNLOCK(ump);
 	return (0);
 }
 
@@ -1556,13 +1587,19 @@ ext2_fhtovp(struct mount *mp, struct fid *fhp, int flags, struct vnode **vpp)
 	struct inode *ip;
 	struct ufid *ufhp;
 	struct vnode *nvp;
+	struct ext2mount *ump;
 	struct m_ext2fs *fs;
 	uint32_t gcount;
 	int error;
 
 	ufhp = (struct ufid *)fhp;
-	fs = VFSTOEXT2(mp)->um_e2fs;
-	gcount = atomic_load_acq_32(&fs->e2fs_gcount);
+	ump = VFSTOEXT2(mp);
+	fs = ump->um_e2fs;
+
+	EXT2_LOCK(ump);
+	gcount = fs->e2fs_gcount;
+	EXT2_UNLOCK(ump);
+
 	if (ufhp->ufid_ino < EXT2_ROOTINO ||
 	    ufhp->ufid_ino > gcount * fs->e2fs_ipg)
 		return (ESTALE);
