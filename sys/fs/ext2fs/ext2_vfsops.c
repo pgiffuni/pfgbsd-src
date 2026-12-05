@@ -52,6 +52,7 @@
 #include <sys/sdt.h>
 #include <sys/stat.h>
 #include <sys/mutex.h>
+#include <sys/queue.h>
 
 #include <geom/geom.h>
 #include <geom/geom_vfs.h>
@@ -717,6 +718,111 @@ ext2_compute_sb_data(struct vnode *devvp, struct ext2fs *es,
 }
 
 /*
+ * Allocate and initialize cluster summary arrays for the given
+ * m_ext2fs.  The arrays are sized according to fs->e2fs_gcount and
+ * fs->e2fs_contigsumsize.  Returns 0 on success, errno on failure.
+ */
+static int
+ext2_alloc_clustersum(struct m_ext2fs *fs)
+{
+	struct csum *sump;
+	int32_t *lp;
+	size_t size;
+	int i;
+
+	if (fs->e2fs_contigsumsize <= 0) {
+		fs->e2fs_maxcluster = NULL;
+		fs->e2fs_clustersum = NULL;
+		return (0);
+	}
+
+	size = fs->e2fs_gcount * sizeof(int32_t);
+	fs->e2fs_maxcluster = malloc(size, M_EXT2MNT, M_WAITOK | M_ZERO);
+
+	size = fs->e2fs_gcount * sizeof(struct csum);
+	fs->e2fs_clustersum = malloc(size, M_EXT2MNT, M_WAITOK | M_ZERO);
+
+	lp = fs->e2fs_maxcluster;
+	sump = fs->e2fs_clustersum;
+	for (i = 0; i < fs->e2fs_gcount; i++, sump++) {
+		*lp++ = fs->e2fs_contigsumsize;
+		sump->cs_init = 0;
+		sump->cs_sum = malloc((fs->e2fs_contigsumsize + 1) *
+		    sizeof(int32_t), M_EXT2MNT, M_WAITOK | M_ZERO);
+	}
+	return (0);
+}
+
+/*
+ * Free cluster summary arrays using the provided group count.
+ * The group count must be the count used when the arrays were allocated,
+ * not the current fs->e2fs_gcount which may have been updated.
+ */
+static void
+ext2_free_clustersum(struct m_ext2fs *fs, uint32_t gcount)
+{
+	struct csum *sump;
+	int i;
+
+	if (fs->e2fs_maxcluster != NULL) {
+		free(fs->e2fs_maxcluster, M_EXT2MNT);
+		fs->e2fs_maxcluster = NULL;
+	}
+	if (fs->e2fs_clustersum != NULL) {
+		sump = fs->e2fs_clustersum;
+		for (i = 0; i < gcount; i++, sump++)
+			free(sump->cs_sum, M_EXT2MNT);
+		free(fs->e2fs_clustersum, M_EXT2MNT);
+		fs->e2fs_clustersum = NULL;
+	}
+}
+
+/*
+ * Initialize the retired descriptor array list.
+ */
+static void
+ext2_gd_retired_init(struct m_ext2fs *fs)
+{
+	STAILQ_INIT(&fs->e2fs_gd_retired);
+}
+
+/*
+ * Add a retired descriptor array to the list for later reclamation.
+ */
+static void
+ext2_gd_retired_add(struct m_ext2fs *fs, struct ext2_gd *gd, uint32_t gcount)
+{
+	struct ext2_gd_retired *entry;
+
+	entry = malloc(sizeof(*entry), M_EXT2MNT, M_WAITOK);
+	entry->gd = gd;
+	entry->gcount = gcount;
+	STAILQ_INSERT_TAIL(&fs->e2fs_gd_retired, entry, link);
+}
+
+/*
+ * Free all retired descriptor arrays and the current descriptor array.
+ * Called during unmount after vnode teardown.
+ */
+static void
+ext2_gd_retired_free_all(struct m_ext2fs *fs)
+{
+	struct ext2_gd_retired *entry;
+
+	/* Free the current descriptor array. */
+	if (fs->e2fs_gd != NULL) {
+		free(fs->e2fs_gd, M_EXT2MNT);
+		fs->e2fs_gd = NULL;
+	}
+	/* Free all retired descriptor arrays. */
+	while ((entry = STAILQ_FIRST(&fs->e2fs_gd_retired)) != NULL) {
+		STAILQ_REMOVE_HEAD(&fs->e2fs_gd_retired, link);
+		free(entry->gd, M_EXT2MNT);
+		free(entry, M_EXT2MNT);
+	}
+}
+
+/*
  * Reload all incore data for a filesystem (used after running fsck on
  * the root filesystem and finding things to fix). The filesystem must
  * be mounted read-only.
@@ -724,11 +830,12 @@ ext2_compute_sb_data(struct vnode *devvp, struct ext2fs *es,
  * Things to do to update the mount:
  *	1) invalidate all cached meta-data.
  *	2) re-read superblock from disk.
- *	3) invalidate all cluster summary information.
- *	4) invalidate all inactive vnodes.
- *	5) invalidate all cached file data.
- *	6) re-read inode data for all active vnodes.
- * XXX we are missing some steps, in particular # 3, this has to be reviewed.
+ *	3) validate new superblock and compute geometry into scratch state.
+ *	4) commit new geometry if validation succeeds.
+ *	5) invalidate all cluster summary information.
+ *	6) invalidate all inactive vnodes.
+ *	7) invalidate all cached file data.
+ *	8) re-read inode data for all active vnodes.
  */
 static int
 ext2_reload(struct mount *mp, struct thread *td)
@@ -738,12 +845,18 @@ ext2_reload(struct mount *mp, struct thread *td)
 	struct buf *bp;
 	struct ext2fs *es;
 	struct m_ext2fs *fs;
+	struct m_ext2fs scratch;
+	struct ext2fs scratch_es;
 	struct csum *sump;
+	struct ext2_gd *old_gd;
+	uint32_t old_gcount;
+	uint32_t new_gcount;
 	int error, i;
 	int32_t *lp;
 
 	if ((mp->mnt_flag & MNT_RDONLY) == 0)
 		return (EINVAL);
+
 	/*
 	 * Step 1: invalidate all cached meta-data.
 	 */
@@ -755,27 +868,143 @@ ext2_reload(struct mount *mp, struct thread *td)
 
 	/*
 	 * Step 2: re-read superblock from disk.
-	 * constants have been adjusted for ext2
 	 */
 	if ((error = bread(devvp, SBLOCK, SBLOCKBLKSIZE, NOCRED, &bp)) != 0)
 		return (error);
 	es = (struct ext2fs *)((char *)bp->b_data + SBLOCKOFFSET);
-	if (ext2_check_sb_compat(es, devvp->v_rdev, 0) != 0) {
-		brelse(bp);
-		return (EIO);		/* XXX needs translation */
-	}
-	fs = VFSTOEXT2(mp)->um_e2fs;
-	bcopy(bp->b_data, fs->e2fs, sizeof(struct ext2fs));
 
-	if ((error = ext2_compute_sb_data(devvp, es, fs)) != 0) {
+	/*
+	 * Step 3: validate new superblock into scratch state.
+	 * Use the mount's actual read-only state for compatibility check.
+	 */
+	fs = VFSTOEXT2(mp)->um_e2fs;
+	if (ext2_check_sb_compat(es, devvp->v_rdev, fs->e2fs_ronly) != 0) {
 		brelse(bp);
+		return (EIO);
+	}
+
+	/*
+	 * Initialize scratch superblock with the newly read superblock.
+	 */
+	bcopy(bp->b_data, &scratch_es, sizeof(struct ext2fs));
+
+	/*
+	 * Initialize scratch m_ext2fs with mount-derived settings that
+	 * ext2_compute_sb_data() expects.
+	 */
+	bzero(&scratch, sizeof(struct m_ext2fs));
+	scratch.e2fs = &scratch_es;
+	scratch.e2fs_contigsumsize = fs->e2fs_contigsumsize;
+	scratch.e2fs_ronly = fs->e2fs_ronly;
+	scratch.e2fs_wasvalid = fs->e2fs_wasvalid;
+	strncpy(scratch.e2fs_fsmnt, fs->e2fs_fsmnt, MAXMNTLEN);
+	scratch.e2fs_fsmnt[MAXMNTLEN - 1] = '\0';
+
+	/*
+	 * Run ext2_compute_sb_data() on scratch state. This allocates
+	 * scratch.e2fs_gd, scratch.e2fs_contigdirs, and computes all
+	 * geometry fields.
+	 */
+	error = ext2_compute_sb_data(devvp, &scratch_es, &scratch);
+	brelse(bp);
+	if (error != 0) {
+		/* Free scratch allocations on error. */
+		if (scratch.e2fs_gd != NULL)
+			free(scratch.e2fs_gd, M_EXT2MNT);
+		if (scratch.e2fs_contigdirs != NULL)
+			free(scratch.e2fs_contigdirs, M_EXT2MNT);
 		return (error);
 	}
 
-	brelse(bp);
+	/*
+	 * Reject shrink attempts.
+	 */
+	new_gcount = scratch.e2fs_gcount;
+	if (new_gcount < fs->e2fs_gcount) {
+		free(scratch.e2fs_gd, M_EXT2MNT);
+		free(scratch.e2fs_contigdirs, M_EXT2MNT);
+		return (EINVAL);
+	}
 
 	/*
-	 * Step 3: invalidate all cluster summary information.
+	 * Step 4: commit the new geometry.
+	 * Allocate new cluster summary arrays for the new group count.
+	 */
+	if (scratch.e2fs_contigsumsize > 0) {
+		error = ext2_alloc_clustersum(&scratch);
+		if (error != 0) {
+			ext2_free_clustersum(&scratch, scratch.e2fs_gcount);
+			free(scratch.e2fs_gd, M_EXT2MNT);
+			free(scratch.e2fs_contigdirs, M_EXT2MNT);
+			return (error);
+		}
+	}
+
+	/*
+	 * Save old geometry for cleanup.
+	 */
+	old_gd = fs->e2fs_gd;
+	old_gcount = fs->e2fs_gcount;
+
+	/*
+	 * Copy the validated superblock (may have been modified by
+	 * ext2_compute_sb_data, e.g. hash flags).
+	 */
+	bcopy(&scratch_es, fs->e2fs, sizeof(struct ext2fs));
+
+	/*
+	 * Transfer all computed fields from scratch to live mount.
+	 */
+	fs->e2fs_bcount = scratch.e2fs_bcount;
+	fs->e2fs_rbcount = scratch.e2fs_rbcount;
+	fs->e2fs_fbcount = scratch.e2fs_fbcount;
+	fs->e2fs_ficount = scratch.e2fs_ficount;
+	fs->e2fs_bpg = scratch.e2fs_bpg;
+	fs->e2fs_fpg = scratch.e2fs_fpg;
+	fs->e2fs_ipg = scratch.e2fs_ipg;
+	fs->e2fs_ipb = scratch.e2fs_ipb;
+	fs->e2fs_itpg = scratch.e2fs_itpg;
+	fs->e2fs_fsize = scratch.e2fs_fsize;
+	fs->e2fs_fpb = scratch.e2fs_fpb;
+	fs->e2fs_gdbcount = scratch.e2fs_gdbcount;
+	fs->e2fs_total_dir = scratch.e2fs_total_dir;
+	fs->e2fs_uhash = scratch.e2fs_uhash;
+	fs->e2fs_csum_seed = scratch.e2fs_csum_seed;
+	fs->e2fs_maxfilesize = scratch.e2fs_maxfilesize;
+
+	/*
+	 * Swap descriptor array and contigdirs atomically.
+	 * Use atomic store for pointer and release store for count.
+	 * Pointer must be published before count to establish
+	 * release/acquire ordering with readers.
+	 */
+	atomic_store_rel_ptr((uintptr_t *)&fs->e2fs_gd, (uintptr_t)scratch.e2fs_gd);
+	atomic_store_rel_32(&fs->e2fs_gcount, scratch.e2fs_gcount);
+
+	/*
+	 * Swap cluster summary arrays.
+	 */
+	if (fs->e2fs_contigsumsize > 0) {
+		ext2_free_clustersum(fs, old_gcount);
+		fs->e2fs_maxcluster = scratch.e2fs_maxcluster;
+		fs->e2fs_clustersum = scratch.e2fs_clustersum;
+	}
+
+	/*
+	 * Swap contigdirs array.
+	 */
+	free(fs->e2fs_contigdirs, M_EXT2MNT);
+	fs->e2fs_contigdirs = scratch.e2fs_contigdirs;
+
+	/*
+	 * Add old descriptor array to retired list for later reclamation.
+	 */
+	if (old_gd != NULL)
+		ext2_gd_retired_add(fs, old_gd, old_gcount);
+
+	/*
+	 * Step 5: invalidate all cluster summary information.
+	 * Use the newly committed group count.
 	 */
 	if (fs->e2fs_contigsumsize > 0) {
 		lp = fs->e2fs_maxcluster;
@@ -783,14 +1012,15 @@ ext2_reload(struct mount *mp, struct thread *td)
 		for (i = 0; i < fs->e2fs_gcount; i++, sump++) {
 			*lp++ = fs->e2fs_contigsumsize;
 			sump->cs_init = 0;
-			bzero(sump->cs_sum, fs->e2fs_contigsumsize + 1);
+			bzero(sump->cs_sum,
+			    (fs->e2fs_contigsumsize + 1) * sizeof(int32_t));
 		}
 	}
 
 loop:
 	MNT_VNODE_FOREACH_ALL(vp, mp, mvp) {
 		/*
-		 * Step 4: invalidate all cached file data.
+		 * Step 6: invalidate all cached file data.
 		 */
 		if (vget(vp, LK_EXCLUSIVE | LK_INTERLOCK)) {
 			MNT_VNODE_FOREACH_ALL_ABORT(mp, mvp);
@@ -800,7 +1030,7 @@ loop:
 			panic("ext2_reload: dirty2");
 
 		/*
-		 * Step 5: re-read inode data for all active vnodes.
+		 * Step 7: re-read inode data for all active vnodes.
 		 */
 		ip = VTOI(vp);
 		error = bread(devvp, fsbtodb(fs, ino_to_fsba(fs, ip->i_number)),
@@ -837,12 +1067,8 @@ ext2_mountfs(struct vnode *devvp, struct mount *mp)
 	struct ext2fs *es;
 	struct cdev *dev = devvp->v_rdev;
 	struct g_consumer *cp;
-	struct csum *sump;
 	int error;
 	int ronly;
-	int i;
-	u_long size;
-	int32_t *lp;
 	int32_t e2fs_maxcontig;
 
 	bp = NULL;
@@ -904,9 +1130,14 @@ ext2_mountfs(struct vnode *devvp, struct mount *mp)
 	ump->um_e2fs->e2fs = malloc(sizeof(struct ext2fs),
 	    M_EXT2MNT, M_WAITOK);
 	mtx_init(EXT2_MTX(ump), "EXT2FS", "EXT2FS Lock", MTX_DEF);
-	bcopy(es, ump->um_e2fs->e2fs, (u_int)sizeof(struct ext2fs));
+bcopy(es, ump->um_e2fs->e2fs, (u_int)sizeof(struct ext2fs));
 	if ((error = ext2_compute_sb_data(devvp, ump->um_e2fs->e2fs, ump->um_e2fs)))
 		goto out;
+
+	/*
+	 * Initialize the retired descriptor array list.
+	 */
+	ext2_gd_retired_init(ump->um_e2fs);
 
 	/*
 	 * Calculate the maximum contiguous blocks and size of cluster summary
@@ -918,18 +1149,9 @@ ext2_mountfs(struct vnode *devvp, struct mount *mp)
 	ump->um_e2fs->e2fs_contigsumsize = MIN(e2fs_maxcontig, EXT2_MAXCONTIG);
 	ump->um_e2fs->e2fs_maxsymlinklen = EXT2_MAXSYMLINKLEN;
 	if (ump->um_e2fs->e2fs_contigsumsize > 0) {
-		size = ump->um_e2fs->e2fs_gcount * sizeof(int32_t);
-		ump->um_e2fs->e2fs_maxcluster = malloc(size, M_EXT2MNT, M_WAITOK);
-		size = ump->um_e2fs->e2fs_gcount * sizeof(struct csum);
-		ump->um_e2fs->e2fs_clustersum = malloc(size, M_EXT2MNT, M_WAITOK);
-		lp = ump->um_e2fs->e2fs_maxcluster;
-		sump = ump->um_e2fs->e2fs_clustersum;
-		for (i = 0; i < ump->um_e2fs->e2fs_gcount; i++, sump++) {
-			*lp++ = ump->um_e2fs->e2fs_contigsumsize;
-			sump->cs_init = 0;
-			sump->cs_sum = malloc((ump->um_e2fs->e2fs_contigsumsize + 1) *
-			    sizeof(int32_t), M_EXT2MNT, M_WAITOK | M_ZERO);
-		}
+		error = ext2_alloc_clustersum(ump->um_e2fs);
+		if (error != 0)
+			goto out;
 	}
 
 	brelse(bp);
@@ -983,10 +1205,17 @@ out:
 		g_vfs_close_unlocked(cp);
 	if (ump) {
 		mtx_destroy(EXT2_MTX(ump));
-		free(ump->um_e2fs->e2fs_gd, M_EXT2MNT);
-		free(ump->um_e2fs->e2fs_contigdirs, M_EXT2MNT);
-		free(ump->um_e2fs->e2fs, M_EXT2MNT);
-		free(ump->um_e2fs, M_EXT2MNT);
+		if (ump->um_e2fs) {
+			ext2_free_clustersum(ump->um_e2fs, ump->um_e2fs->e2fs_gcount);
+			/* Retired list may not be initialized if error occurred early. */
+			if (!STAILQ_EMPTY(&ump->um_e2fs->e2fs_gd_retired))
+				ext2_gd_retired_free_all(ump->um_e2fs);
+			else if (ump->um_e2fs->e2fs_gd != NULL)
+				free(ump->um_e2fs->e2fs_gd, M_EXT2MNT);
+			free(ump->um_e2fs->e2fs_contigdirs, M_EXT2MNT);
+			free(ump->um_e2fs->e2fs, M_EXT2MNT);
+			free(ump->um_e2fs, M_EXT2MNT);
+		}
 		free(ump, M_EXT2MNT);
 		mp->mnt_data = NULL;
 	}
@@ -1001,8 +1230,7 @@ ext2_unmount(struct mount *mp, int mntflags)
 {
 	struct ext2mount *ump;
 	struct m_ext2fs *fs;
-	struct csum *sump;
-	int error, flags, i, ronly;
+	int error, flags, ronly;
 
 	flags = 0;
 	if (mntflags & MNT_FORCE) {
@@ -1024,12 +1252,13 @@ ext2_unmount(struct mount *mp, int mntflags)
 
 	g_vfs_close_unlocked(ump->um_cp);
 	vrele(ump->um_devvp);
-	sump = fs->e2fs_clustersum;
-	for (i = 0; i < fs->e2fs_gcount; i++, sump++)
-		free(sump->cs_sum, M_EXT2MNT);
-	free(fs->e2fs_clustersum, M_EXT2MNT);
-	free(fs->e2fs_maxcluster, M_EXT2MNT);
-	free(fs->e2fs_gd, M_EXT2MNT);
+
+	/*
+	 * Free cluster summary arrays using the current group count.
+	 * Then free all retired descriptor arrays and the current one.
+	 */
+	ext2_free_clustersum(fs, fs->e2fs_gcount);
+	ext2_gd_retired_free_all(fs);
 	free(fs->e2fs_contigdirs, M_EXT2MNT);
 	free(fs->e2fs, M_EXT2MNT);
 	free(fs, M_EXT2MNT);
@@ -1059,12 +1288,18 @@ ext2_statfs(struct mount *mp, struct statfs *sbp)
 	struct ext2mount *ump;
 	struct m_ext2fs *fs;
 	uint32_t overhead, overhead_per_group, ngdb;
+	uint32_t gcount;
 	int i, ngroups;
 
 	ump = VFSTOEXT2(mp);
 	fs = ump->um_e2fs;
 	if (le16toh(fs->e2fs->e2fs_magic) != E2FS_MAGIC)
 		panic("ext2_statfs");
+
+	/*
+	 * Acquire-load the group count for a consistent snapshot.
+	 */
+	gcount = atomic_load_acq_32(&fs->e2fs_gcount);
 
 	/*
 	 * Compute the overhead (FS structures)
@@ -1074,17 +1309,24 @@ ext2_statfs(struct mount *mp, struct statfs *sbp)
 	    1 /* inode bitmap */ +
 	    fs->e2fs_itpg;
 	overhead = le32toh(fs->e2fs->e2fs_first_dblock) +
-	    fs->e2fs_gcount * overhead_per_group;
+	    gcount * overhead_per_group;
 	if (le32toh(fs->e2fs->e2fs_rev) > E2FS_REV0 &&
 	    le32toh(fs->e2fs->e2fs_features_rocompat) & EXT2F_ROCOMPAT_SPARSESUPER) {
-		for (i = 0, ngroups = 0; i < fs->e2fs_gcount; i++) {
+		for (i = 0, ngroups = 0; i < gcount; i++) {
 			if (ext2_cg_has_sb(fs, i))
 				ngroups++;
 		}
 	} else {
-		ngroups = fs->e2fs_gcount;
+		ngroups = gcount;
 	}
-	ngdb = fs->e2fs_gdbcount;
+	/*
+	 * Compute ngdb from the acquired gcount to avoid reading
+	 * fs->e2fs_gdbcount which may be updated concurrently.
+	 */
+	if (EXT2_HAS_INCOMPAT_FEATURE(fs, EXT2F_INCOMPAT_64BIT))
+		ngdb = howmany(gcount, fs->e2fs_bsize / sizeof(struct ext2_gd));
+	else
+		ngdb = howmany(gcount, fs->e2fs_bsize / E2FS_REV0_GD_SIZE);
 	if (le32toh(fs->e2fs->e2fs_rev) > E2FS_REV0 &&
 	    le32toh(fs->e2fs->e2fs_features_compat) & EXT2F_COMPAT_RESIZE)
 		ngdb += le16toh(fs->e2fs->e2fs_reserved_ngdb);
@@ -1315,12 +1557,14 @@ ext2_fhtovp(struct mount *mp, struct fid *fhp, int flags, struct vnode **vpp)
 	struct ufid *ufhp;
 	struct vnode *nvp;
 	struct m_ext2fs *fs;
+	uint32_t gcount;
 	int error;
 
 	ufhp = (struct ufid *)fhp;
 	fs = VFSTOEXT2(mp)->um_e2fs;
+	gcount = atomic_load_acq_32(&fs->e2fs_gcount);
 	if (ufhp->ufid_ino < EXT2_ROOTINO ||
-	    ufhp->ufid_ino > fs->e2fs_gcount * fs->e2fs_ipg)
+	    ufhp->ufid_ino > gcount * fs->e2fs_ipg)
 		return (ESTALE);
 
 	error = VFS_VGET(mp, ufhp->ufid_ino, LK_EXCLUSIVE, &nvp);
