@@ -1440,7 +1440,9 @@ ext2_alloccg(struct inode *ip, int cg, daddr_t bpref, int size)
 
 		ext2_gd_b_bitmap_csum_set(fs, cg, bp);
 	}
+	EXT2_LOCK(ump);
 	error = ext2_gd_b_bitmap_csum_verify(fs, cg, bp);
+	EXT2_UNLOCK(ump);
 	if (error)
 		goto fail;
 
@@ -1788,7 +1790,9 @@ ext2_nodealloccg(struct inode *ip, int cg, daddr_t ipref, int mode)
 			return (0);
 		}
 	}
+	EXT2_LOCK(ump);
 	error = ext2_gd_i_bitmap_csum_verify(fs, cg, bp);
+	EXT2_UNLOCK(ump);
 	if (error) {
 		brelse(bp);
 		EXT2_LOCK(ump);
