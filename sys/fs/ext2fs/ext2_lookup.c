@@ -89,7 +89,7 @@ extern int ext2_debug_create;
             printf("ext2fs: " fmt "\n", ##__VA_ARGS__); \
     } while (0)
 
-static SYSCTL_NODE(_vfs, OID_AUTO, e2fs, CTLFLAG_RD | CTLFLAG_MPSAFE, 0,
+static SYSCTL_NODE(_vfs, OID_AUTO, ext2fs, CTLFLAG_RD | CTLFLAG_MPSAFE, 0,
     "EXT2FS filesystem");
 
 /*
