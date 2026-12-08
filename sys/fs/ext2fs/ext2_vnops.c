@@ -99,6 +99,18 @@ SDT_PROVIDER_DECLARE(ext2fs);
  */
 SDT_PROBE_DEFINE2(ext2fs, , vnops, trace, "int", "char*");
 
+/*
+ * Debug flag for ext2fs create/inode allocation tracing.
+ * Defined in ext2_alloc.c.
+ */
+extern int ext2_debug_create;
+
+#define EXT2_DEBUG_CREATE(fmt, ...) \
+    do { \
+        if (ext2_debug_create) \
+            printf("ext2fs: " fmt "\n", ##__VA_ARGS__); \
+    } while (0)
+
 static int ext2_makeinode(int mode, struct vnode *, struct vnode **, struct componentname *);
 static void ext2_itimes_locked(struct vnode *);
 
@@ -263,11 +275,17 @@ ext2_create(struct vop_create_args *ap)
 {
 	int error;
 
+	EXT2_DEBUG_CREATE("create: parent ino=%ju flags=0x%lx",
+	    (uintmax_t)VTOI(ap->a_dvp)->i_number, ap->a_cnp->cn_flags);
+
 	error =
 	    ext2_makeinode(MAKEIMODE(ap->a_vap->va_type, ap->a_vap->va_mode),
 	    ap->a_dvp, ap->a_vpp, ap->a_cnp);
-	if (error != 0)
+	if (error != 0) {
+		EXT2_DEBUG_CREATE("create: ext2_makeinode error=%d", error);
 		return (error);
+	}
+	EXT2_DEBUG_CREATE("create: success ino=%ju", (uintmax_t)VTOI(*ap->a_vpp)->i_number);
 	if ((ap->a_cnp->cn_flags & MAKEENTRY) != 0)
 		cache_enter(ap->a_dvp, *ap->a_vpp, ap->a_cnp);
 	return (0);
@@ -1933,12 +1951,16 @@ ext2_vinit(struct mount *mntp, struct vop_vector *fifoops, struct vnode **vpp)
 
 	vp = *vpp;
 	ip = VTOI(vp);
+	EXT2_DEBUG_CREATE("vinit: ino=%ju i_mode=0%o", (uintmax_t)ip->i_number, ip->i_mode);
 	vp->v_type = IFTOVT(ip->i_mode);
 	/*
 	 * Only unallocated inodes should be of type VNON.
 	 */
-	if (ip->i_mode != 0 && vp->v_type == VNON)
+	if (ip->i_mode != 0 && vp->v_type == VNON) {
+		EXT2_DEBUG_CREATE("vinit: EINVAL ino=%ju i_mode=0%o v_type=%d",
+		    (uintmax_t)ip->i_number, ip->i_mode, vp->v_type);
 		return (EINVAL);
+	}
 	if (vp->v_type == VFIFO)
 		vp->v_op = fifoops;
 
@@ -1968,8 +1990,12 @@ ext2_makeinode(int mode, struct vnode *dvp, struct vnode **vpp,
 
 	cred = cnp->cn_cred ? cnp->cn_cred : curthread->td_ucred;
 
+	EXT2_DEBUG_CREATE("makeinode: parent ino=%ju mode=0%o name=%.*s",
+	    (uintmax_t)pdir->i_number, mode, (int)cnp->cn_namelen, cnp->cn_nameptr);
+
 	error = ext2_valloc(dvp, mode, cred, &tvp);
 	if (error) {
+		EXT2_DEBUG_CREATE("makeinode: ext2_valloc error=%d", error);
 		return (error);
 	}
 	ip = VTOI(tvp);
