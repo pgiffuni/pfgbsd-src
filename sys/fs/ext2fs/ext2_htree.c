@@ -63,11 +63,13 @@ SDT_PROVIDER_DECLARE(ext2fs);
 SDT_PROBE_DEFINE2(ext2fs, , trace, htree, "int", "char*");
 
 /*
- * Sysctl node for ext2fs debug parameters.
- * Must match the node in ext2_alloc.c.
+ * The vfs.ext2fs sysctl node is defined once, in ext2_alloc.c.
+ * A second SYSCTL_NODE here would create a distinct, duplicate
+ * node object; sysctl_register_oid() drops all but the first
+ * node of a given name, orphaning this file's children (such as
+ * debug_htree below) on the unregistered duplicate.
  */
-SYSCTL_NODE(_vfs, OID_AUTO, ext2fs, CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
-    "EXT2FS filesystem");
+SYSCTL_DECL(_vfs_ext2fs);
 
 /*
  * Debug flag for HTree operations.
