@@ -557,7 +557,7 @@ ext2_abort_allocated_runs(struct inode *ip, struct ext2_alloc_run *runp)
  * the previous block allocation will be used.
  */
 
-static SYSCTL_NODE(_vfs, OID_AUTO, ext2fs, CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
+SYSCTL_NODE(_vfs, OID_AUTO, ext2fs, CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
     "EXT2FS filesystem");
 
 /*
