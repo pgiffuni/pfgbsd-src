@@ -383,6 +383,14 @@ ext2_orphan_release(struct inode *ip)
 
 	ip->i_rdev = 0;
 	mode = ip->i_mode;
+	/*
+	 * On a retry after a part-way failure, ip->i_mode was already
+	 * zeroed by the first attempt; recover the type from the
+	 * retained vnode so ext2_vfree still accounts a directory
+	 * inode correctly.
+	 */
+	if (mode == 0)
+		mode = VTTOIF(vp->v_type);
 	ip->i_mode = 0;
 	ip->i_flag |= IN_CHANGE | IN_UPDATE;
 
@@ -422,6 +430,15 @@ ext2_orphan_release(struct inode *ip)
 		return (error);
 
 	ext2_vfree(vp, ip->i_number, mode);
+	/*
+	 * The inode number is back with the allocator.  Record that
+	 * the release completed: a zero-mode inode without this flag
+	 * is one whose release failed part-way (see ext2_inactive),
+	 * and must be retained and retried rather than recycled --
+	 * recycling it makes the on-disk zero-mode inode unreachable
+	 * through ext2_vget (ESTALE), stranding the allocation.
+	 */
+	ip->i_flag |= IN_ORPHAN_RELEASED;
 	EXT2_CRASH(EXT2_CRASH_AFTER_ORPHAN_REMOVE);
 	return (0);
 }

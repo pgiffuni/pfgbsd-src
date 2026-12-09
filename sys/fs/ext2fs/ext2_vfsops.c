@@ -1042,20 +1042,37 @@ ext2_unmount(struct mount *mp, int mntflags)
 			return (EINVAL);
 		flags |= FORCECLOSE;
 	}
-	if ((error = ext2_flushfiles(mp, flags, curthread)) != 0)
-		return (error);
 	ump = VFSTOEXT2(mp);
 	fs = ump->um_e2fs;
 	ronly = fs->e2fs_ronly;
-	if (ronly == 0 && ext2_cgupdate(ump, MNT_WAIT) == 0) {
+	if (ronly == 0) {
 		/*
-		 * Drain the orphan list before the filesystem is marked
-		 * clean.  Entries left behind would otherwise be reclaimed
-		 * only by a later mount, and marking a filesystem clean
-		 * with allocated, unreachable inodes still on its list is
-		 * exactly the claim an unclean shutdown denies.
+		 * Drain the orphan list before flushing files, and
+		 * before the filesystem is marked clean.  Entries left
+		 * behind would otherwise be reclaimed only by a later
+		 * mount, and marking a filesystem clean with allocated,
+		 * unreachable inodes still on its list is exactly the
+		 * claim an unclean shutdown denies.
+		 *
+		 * The drain must precede ext2_flushfiles(): vflush
+		 * vgonel()s every usecount-0 vnode, reclaiming it
+		 * without an inactive retry (VI_OWEINACT was consumed
+		 * by the failed inactive).  A retained zero-mode vnode
+		 * (release failed part-way, see ext2_inactive) would be
+		 * destroyed there, after which its on-disk inode can
+		 * never be obtained through ext2_vget again (ESTALE on
+		 * the zero-mode dinode) and the drain could only stop
+		 * at it.  Draining first retries those releases while
+		 * the vnodes are still hash-resident and obtainable.
+		 * Inodes still in use are skipped by the drain, and
+		 * ext2_flushfiles() below still revokes everything
+		 * that remains.
 		 */
 		ext2_orphan_drain(ump, "unmount");
+	}
+	if ((error = ext2_flushfiles(mp, flags, curthread)) != 0)
+		return (error);
+	if (ronly == 0 && ext2_cgupdate(ump, MNT_WAIT) == 0) {
 		if (fs->e2fs_wasvalid)
 			fs->e2fs->e2fs_state =
 			    htole16(le16toh(fs->e2fs->e2fs_state) | E2FS_ISCLEAN);
