@@ -573,7 +573,7 @@ ext2_htree_split_dirblock(struct inode *ip, char *block1, char *block2,
 	uint16_t entry_len = 0;
 	uint32_t new_entry_hash;
 	uint32_t hash;
-	struct ext2fs_direct_2 *ep, *last;
+	struct ext2fs_direct_2 *ep, *last, *last_entry;
 	char *dest;
 	struct ext2fs_htree_sort_entry *sort_info, *sort_base;
 	int error = 0;
@@ -732,8 +732,17 @@ ext2_htree_split_dirblock(struct inode *ip, char *block1, char *block2,
 	 * Compaction is in-place in block1. memmove is required because the
 	 * destination range can overlap the source when earlier entries were
 	 * removed (ino == 0) or moved to block2.
+	 *
+	 * `last' is the compaction destination cursor: after the loop it
+	 * points one past the last retained entry.  `last_entry' records
+	 * the destination of each retained entry as it is copied, so it
+	 * points AT that entry afterwards.  The code below that extends
+	 * or appends after the last retained entry must use last_entry:
+	 * writing through `last' would store a record length in the
+	 * slack past the entry, leaving a phantom header there.
 	 */
 	last = (struct ext2fs_direct_2 *)block1;
+	last_entry = NULL;
 	for (offset = 0; offset < blksize - csum_size; ) {
 		uint16_t reclen;
 
@@ -761,6 +770,7 @@ ext2_htree_split_dirblock(struct inode *ip, char *block1, char *block2,
 				error = EINVAL;
 				goto fail;
 			}
+			last_entry = last;
 			memmove((void *)last, (void *)ep, minlen);
 			last->e2d_reclen = htole16(minlen);
 			last = (struct ext2fs_direct_2 *)
@@ -773,14 +783,19 @@ ext2_htree_split_dirblock(struct inode *ip, char *block1, char *block2,
 		error = EINVAL;
 		goto fail;
 	}
+	if (last_entry == NULL) {
+		EXT2_HTREE_DEBUG("split_dirblock: EINVAL compaction no retained entry");
+		error = EINVAL;
+		goto fail;
+	}
 
 	if (new_entry_hash >= *split_hash) {
 		ext2_append_entry(block2, blksize,
 		    (struct ext2fs_direct_2 *)dest, entry, csum_size);
-		last->e2d_reclen = htole16(block1 + blksize - (char *)last -
-		    csum_size);
+		last_entry->e2d_reclen = htole16(block1 + blksize -
+		    (char *)last_entry - csum_size);
 	} else {
-		ext2_append_entry(block1, blksize, last, entry, csum_size);
+		ext2_append_entry(block1, blksize, last_entry, entry, csum_size);
 		((struct ext2fs_direct_2 *)dest)->e2d_reclen =
 		    htole16(block2 + blksize - dest - csum_size);
 	}
