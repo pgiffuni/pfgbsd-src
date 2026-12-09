@@ -26,7 +26,11 @@
 #          ext2_inactive recycled the vnode anyway (H1), or
 #          ext2_valloc returned an error after allocation without
 #          freeing the inode number (H2).  The ESTALE hash-hit
-#          trace in dmesg distinguishes H2.
+#          trace in dmesg distinguishes H2.  Still being reachable
+#          from s_last_orphan with i_dtime holding the successor
+#          is the H1 signature: detach is the step after the
+#          zero-mode inode write, and it never happened (or never
+#          completed) for these inodes.
 #   H3     inode reachable from s_last_orphan but freed, or
 #          reachable while live and directory-referenced: an
 #          unlocked chain splice lost an update, or a stale head
@@ -168,6 +172,22 @@ class Image:
         bm = self.block(self.gds[cg]["i_bitmap"])
         return bool(bm[idx // 8] >> (idx % 8) & 1)
 
+    def block_bitmap_free_count(self):
+        total = self.blocks_count - self.first_data_block
+        free = 0
+        bpg = self.bpg
+        for cg in range(len(self.gds)):
+            valid = min(bpg, total - cg * bpg)
+            if valid <= 0:
+                break
+            bmb = self.block(self.gds[cg]["b_bitmap"])
+            nbytes = (valid + 7) // 8
+            ones = int.from_bytes(bmb[:nbytes], "little")
+            setbits = ones.bit_count() if hasattr(ones, "bit_count") \
+                else bin(ones).count("1")
+            free += valid - setbits
+        return free
+
     def bitmap_free_count(self):
         free = 0
         for cg in range(self.groups):
@@ -284,8 +304,11 @@ def classify(alloc, ip, chain_pos, refs):
     mode = ip["mode"] if ip else 0
     links = ip["nlink"] if ip else 0
     on_chain = chain_pos is not None
-    if alloc and mode == 0 and links == 0 and not refs and not on_chain:
-        tags.append("H1/H2 lost-allocated (runtime ESTALE/release trace distinguishes)")
+    if alloc and mode == 0 and links == 0 and not refs:
+        where = ("still-on-chain (detach never completed)"
+                 if on_chain else "off-chain")
+        tags.append(f"H1/H2 lost-allocated, {where} "
+                    f"(runtime ESTALE/release trace distinguishes)")
     if on_chain and not alloc:
         tags.append("H3 freed-but-still-on-chain")
     if on_chain and refs and links > 0:
@@ -347,8 +370,12 @@ def main(argv):
               f"sb-bitmap={sb_free - bm_free} gd-bitmap={gd_free - bm_free}")
     sb_fb = img.sb_free_blocks
     gd_fb = sum(g["nbfree"] for g in img.gds)
+    bm_fb = img.block_bitmap_free_count()
     print(f"free blocks: superblock={sb_fb} group-sum={gd_fb} "
-          f"(bitmap popcount not computed; use e2fsck -n on a copy)")
+          f"bitmap-popcount={bm_fb}")
+    if len({sb_fb, gd_fb, bm_fb}) != 1:
+        print(f"  BLOCK COUNTER INCONSISTENCY: sb-gd={sb_fb - gd_fb} "
+              f"sb-bitmap={sb_fb - bm_fb} gd-bitmap={gd_fb - bm_fb}")
 
     # Orphan chain walk with cycle/duplicate detection.
     print("\norphan chain (head -> ... -> tail via i_dtime):")
@@ -422,10 +449,13 @@ def main(argv):
     listed_freed = [c[1] for c in chain if not c[4]]
     listed_unreleased = [c[1] for c in chain if c[4] and c[3]
                          and c[3]["mode"] != 0 and c[3]["nlink"] == 0]
+    listed_zeromode = [c[1] for c in chain if c[4] and c[3]
+                       and c[3]["mode"] == 0 and c[3]["nlink"] == 0]
     if chain:
         print(f"\nchain summary: listed-but-live-referenced={listed_live} "
               f"listed-but-bitmap-free={listed_freed} "
-              f"listed-unreleased(mode!=0,links=0)={listed_unreleased}")
+              f"listed-unreleased(mode!=0,links=0)={listed_unreleased} "
+              f"listed-zero-mode(H1 signature)={listed_zeromode}")
     return 0
 
 
