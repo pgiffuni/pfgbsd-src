@@ -134,6 +134,7 @@ class Image:
                 "i_table": gu32(8) | ((gu32(40) if self.is64 else 0) << 32),
                 "nbfree": gu16(12) | ((gu16(44) << 16) if self.is64 else 0),
                 "nifree": nifree,
+                "ndirs": gu16(16) | ((gu16(48) << 16) if self.is64 else 0),
             })
 
     def rd(self, off, n):
@@ -187,6 +188,15 @@ class Image:
                 else bin(ones).count("1")
             free += valid - setbits
         return free
+
+    def allocated_dir_count(self):
+        n = 0
+        for ino in range(1, self.icount + 1):
+            if self.inode_bitmap_alloc(ino):
+                ip = self.inode(ino)
+                if ip and (ip["mode"] & S_IFMT) == S_IFDIR:
+                    n += 1
+        return n
 
     def bitmap_free_count(self):
         free = 0
@@ -376,6 +386,15 @@ def main(argv):
     if len({sb_fb, gd_fb, bm_fb}) != 1:
         print(f"  BLOCK COUNTER INCONSISTENCY: sb-gd={sb_fb - gd_fb} "
               f"sb-bitmap={sb_fb - bm_fb} gd-bitmap={gd_fb - bm_fb}")
+
+    # Directory accounting (exercises the saved-mode recovery in
+    # ext2_orphan_release retries: a directory released after a
+    # part-way failure must still decrement bg_ndirs).
+    gd_dirs = sum(g["ndirs"] for g in img.gds)
+    bm_dirs = img.allocated_dir_count()
+    print(f"directories: group-sum={gd_dirs} bitmap-derived={bm_dirs}")
+    if gd_dirs != bm_dirs:
+        print(f"  DIRECTORY COUNT INCONSISTENCY: gd-bitmap={gd_dirs - bm_dirs}")
 
     # Orphan chain walk with cycle/duplicate detection.
     print("\norphan chain (head -> ... -> tail via i_dtime):")
