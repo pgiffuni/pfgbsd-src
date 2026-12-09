@@ -616,16 +616,30 @@ ext2_htree_split_dirblock(struct inode *ip, char *block1, char *block2,
 			    reclen < EXT2_DIR_REC_LEN(0) ||
 			    (reclen & EXT2_DIR_ROUND) != 0 ||
 			    (char *)ep + reclen > block1 + blksize - csum_size) {
-				EXT2_HTREE_DEBUG("split_dirblock: EINVAL invalid reclen ep=%p reclen=%u blksize=%u csum_size=%d",
-				    ep, reclen, blksize, csum_size);
+				EXT2_HTREE_DEBUG("split_dirblock: EINVAL invalid reclen off=%u ep=%p reclen=%u blksize=%u csum_size=%d",
+				    (unsigned)((char *)ep - block1), ep, reclen, blksize, csum_size);
 				error = EINVAL;
 				goto fail;
 			}
+			EXT2_HTREE_DEBUG("split_dirblock: scan off=%u ino=%u reclen=%u namlen=%u type=%u",
+			    (unsigned)((char *)ep - block1), le32toh(ep->e2d_ino),
+			    reclen, ep->e2d_namlen, ep->e2d_type);
 			if (le32toh(ep->e2d_ino) != 0) {
 				namlen = ep->e2d_namlen;
 				if (namlen == 0 || namlen > EXT2FS_MAXNAMLEN) {
-					EXT2_HTREE_DEBUG("split_dirblock: EINVAL invalid namlen=%u ino=%u",
-					    namlen, le32toh(ep->e2d_ino));
+					int j;
+
+					EXT2_HTREE_DEBUG("split_dirblock: EINVAL invalid namlen=%u ino=%u off=%u reclen=%u type=%u",
+					    namlen, le32toh(ep->e2d_ino),
+					    (unsigned)((char *)ep - block1), reclen, ep->e2d_type);
+					if (ext2_debug_htree) {
+						printf("ext2fs htree: split_dirblock: raw16 off=%u:",
+						    (unsigned)((char *)ep - block1));
+						for (j = 0; j < 16; j++)
+							printf(" %02x", (unsigned char)
+							    ((char *)ep)[j]);
+						printf("\n");
+					}
 					error = EINVAL;
 					goto fail;
 				}
