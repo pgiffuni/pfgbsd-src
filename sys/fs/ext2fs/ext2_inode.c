@@ -606,11 +606,6 @@ ext2_inactive(struct vop_inactive_args *ap)
 	struct inode *ip = VTOI(vp);
 	int error = 0;
 
-	/*
-	 * Ignore inodes related to stale file handles.
-	 */
-	if (ip->i_mode == 0)
-		goto out;
 	if (ip->i_nlink <= 0) {
 		/*
 		 * If the inode is currently being processed by ext2_orphan_unlink()
@@ -627,18 +622,51 @@ ext2_inactive(struct vop_inactive_args *ap)
 		 * if it is on one, and only then frees the inode number.
 		 * Going straight to ext2_vfree() would release a number
 		 * whose slot still describes the blocks just freed.
+		 *
+		 * A zero-mode inode with IN_ORPHAN_RELEASED clear is one
+		 * whose release already failed part-way on an earlier
+		 * inactive (mode is zeroed before the chain detach in
+		 * ext2_orphan_release): retry the release here instead of
+		 * treating it as a stale-handle vnode.  Only an inode
+		 * whose release completed may fall through to recycling
+		 * below; recycling a retained zero-mode vnode would
+		 * reclaim it and leave its still-allocated inode number
+		 * unreachable through ext2_vget (ESTALE on the zero-mode
+		 * dinode), stranding the allocation on the orphan chain.
 		 */
-		error = ext2_orphan_release(ip);
+		if (ip->i_mode != 0 ||
+		    (ip->i_flag & IN_ORPHAN_RELEASED) == 0) {
+			error = ext2_orphan_release(ip);
+			if (error != 0)
+				printf("ext2fs: %s: could not release inode "
+				    "%ju (%d); retaining vnode for retry\n",
+				    ip->i_e2fs->e2fs_fsmnt,
+				    (uintmax_t)ip->i_number, error);
+		}
 		goto out;
 	}
+	/*
+	 * Ignore inodes related to stale file handles.
+	 */
+	if (ip->i_mode == 0)
+		goto out;
 	if (ip->i_flag & (IN_ACCESS | IN_CHANGE | IN_MODIFIED | IN_UPDATE))
 		ext2_update(vp, 0);
 out:
 	/*
 	 * If we are done with the inode, reclaim it
-	 * so that it can be reused immediately.
+	 * so that it can be reused immediately.  Never recycle a
+	 * zero-link inode whose release has not completed: reclaim
+	 * would free the in-core inode without freeing the inode
+	 * number, and the orphan chain would keep naming an inode
+	 * no lookup can return.  Such a vnode is retained hash-resident
+	 * so the unmount drain (run before vflush, q.v. ext2_unmount)
+	 * or a later inactive retry can complete the release.  The
+	 * retained lifecycle hole that remains -- reclaim under
+	 * memory pressure before any retry -- is accepted for now.
 	 */
-	if (ip->i_mode == 0)
+	if (ip->i_mode == 0 && error == 0 &&
+	    (ip->i_nlink > 0 || (ip->i_flag & IN_ORPHAN_RELEASED) != 0))
 		vrecycle(vp);
 	return (error);
 }
