@@ -26,6 +26,16 @@
 # a run that happens to serialize all releases exercises nothing, and
 # the test says so instead of silently passing.
 #
+# A parallel mkdir/rmdir phase exercises the saved-mode recovery in
+# release retries (a directory released after a part-way failure must
+# still decrement bg_ndirs; verified by the forensics directory
+# count), and a quiescent snapshot taken before unmount records the
+# orphan chain -- retained failures at the head (pos 0) and at
+# interior positions -- before the unmount drain erases it.  The
+# snapshot copies the live image file while mounted, so it is
+# advisory evidence only; all assertions after unmount use the
+# unmounted image.
+#
 # Usage:  ./ext2fs-orphan-leak-test.sh [-i image] [-m mountpoint] [-n files]
 #
 set -u
@@ -102,13 +112,45 @@ done
 [ "$touch_rm_failures" = 0 ] && ok "parallel phase: $LOOPS x $FILES touch/rm clean" ||
     bad "parallel phase: $touch_rm_failures touch/rm failures (see /tmp/ext2orphan-*.err)"
 
+# Directory phase: parallel mkdir/rmdir.  rmdir truncates and drops
+# the link count without orphan-adding the directory itself, so its
+# release goes through inactive like a file's -- retry accounting for
+# directories (bg_ndirs) is checked by the forensics tool afterwards.
+mkdir "$MNT/dirs" || exit 1
+dir_failures=0
+loop=0
+while [ $loop -lt 3 ]; do
+	jot "$FILES" | xargs -P0 -I% mkdir "$MNT/dirs/d%" 2>/tmp/ext2orphan-mkdir.err
+	[ -s /tmp/ext2orphan-mkdir.err ] &&
+	    dir_failures=$((dir_failures + $(wc -l < /tmp/ext2orphan-mkdir.err)))
+	jot "$FILES" | xargs -P0 -I% rmdir "$MNT/dirs/d%" 2>/tmp/ext2orphan-rmdir.err
+	[ -s /tmp/ext2orphan-rmdir.err ] &&
+	    dir_failures=$((dir_failures + $(wc -l < /tmp/ext2orphan-rmdir.err)))
+	loop=$((loop+1))
+done
+[ "$dir_failures" = 0 ] && ok "directory phase: mkdir/rmdir x3 clean" ||
+    bad "directory phase: $dir_failures mkdir/rmdir failures (see /tmp/ext2orphan-*dir.err)"
+
 n=$(ls "$MNT" | wc -l)
-[ "$n" -le 1 ] && ok "directory empty after deletes ($n entries incl. lost+found)" ||
+[ "$n" -le 2 ] && ok "directory empty after deletes ($n entries incl. lost+found, dirs)" ||
     bad "directory not empty after deletes: $n entries"
 
 after_fails=$(release_fail_count)
 retained=$((after_fails - before_fails))
 printf 'INFO  retained-release failures observed: %s (retries must heal these at unmount)\n' "$retained"
+
+# Pre-unmount snapshot (advisory): with the workload quiescent and
+# synced, copy the live image and record the orphan chain as it
+# stands -- retained failures at the head (pos 0) vs interior
+# positions exercise different drain paths at unmount.  A copy of a
+# mounted image can tear, so nothing is asserted from it.
+sync
+cp "$IMG" "$IMG.preunmount" 2>/dev/null
+if python3 "$FORENSICS" "$IMG.preunmount" > /tmp/ext2orphan-preunmount.txt 2>&1; then
+	printf 'INFO  pre-unmount orphan chain (advisory snapshot):\n'
+	grep -E "s_last_orphan=|^\s+\[[0-9]+\] ino=|chain length=" \
+	    /tmp/ext2orphan-preunmount.txt | sed 's/^/INFO    /'
+fi
 
 # Unmount (the drain retry happens here), preserve evidence, verify.
 umount "$MNT" || bad "umount failed"
@@ -128,6 +170,9 @@ grep -q "COUNTER INCONSISTENCY" /tmp/ext2orphan-forensics.txt &&
 grep -q "BLOCK COUNTER INCONSISTENCY" /tmp/ext2orphan-forensics.txt &&
     bad "free-block counters disagree (see /tmp/ext2orphan-forensics.txt)" ||
     ok "free-block counters agree (superblock/group/bitmap)"
+grep -q "DIRECTORY COUNT INCONSISTENCY" /tmp/ext2orphan-forensics.txt &&
+    bad "directory counts disagree (see /tmp/ext2orphan-forensics.txt)" ||
+    ok "directory counts agree (group bg_ndirs vs bitmap-derived)"
 
 if command -v e2fsck >/dev/null 2>&1; then
 	if e2fsck -fn "$IMG" > /tmp/ext2orphan-e2fsck.txt 2>&1; then
@@ -145,7 +190,7 @@ fi
 
 mount -t ext2 "$IMG" "$MNT" || bad "remount failed"
 n=$(ls "$MNT" | wc -l)
-[ "$n" -le 1 ] && ok "remount: directory empty ($n entries)" ||
+[ "$n" -le 2 ] && ok "remount: directory empty ($n entries incl. lost+found, dirs)" ||
     bad "remount: directory not empty ($n entries)"
 umount "$MNT" 2>/dev/null
 
