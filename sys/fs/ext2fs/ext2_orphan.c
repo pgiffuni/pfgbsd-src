@@ -492,14 +492,14 @@ ext2_orphan_drain(struct ext2mount *ump, const char *context)
 		 */
 		error = VFS_VGET(mp, ino, LK_EXCLUSIVE | LK_NOWAIT, &vp);
 		if (error == EBUSY) {
-			printf("ext2fs: %s: orphan inode %u busy, "
-			    "stopping at entry %ju\n", context, ino,
+			printf("ext2fs: %s: orphan inode %u busy (%d), "
+			    "stopping at entry %ju\n", context, ino, error,
 			    (uintmax_t)n);
 			break;
 		}
 		if (error) {
-			printf("ext2fs: %s: orphan inode %u unreadable, "
-			    "stopping at entry %ju\n", context, ino,
+			printf("ext2fs: %s: orphan inode %u unreadable (%d), "
+			    "stopping at entry %ju\n", context, ino, error,
 			    (uintmax_t)n);
 			break;
 		}
@@ -530,7 +530,11 @@ ext2_orphan_drain(struct ext2mount *ump, const char *context)
 			 * and say so.
 			 */
 			printf("ext2fs: %s: orphan inode %u still open, "
-			    "leaving it listed\n", context, ino);
+			    "leaving it listed [H1DBG usecount=%d holdcnt=%d "
+			    "mode=%o nlink=%d flags=%x dtime=%u vtype=%d]\n",
+			    context, ino, vp->v_usecount, vp->v_holdcnt,
+			    ip->i_mode, (int)ip->i_nlink, ip->i_flag,
+			    ip->i_dtime, vp->v_type);
 			vput(vp);
 			ino = next;
 			continue;
