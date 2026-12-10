@@ -639,9 +639,14 @@ ext2_inactive(struct vop_inactive_args *ap)
 			error = ext2_orphan_release(ip);
 			if (error != 0)
 				printf("ext2fs: %s: could not release inode "
-				    "%ju (%d); retaining vnode for retry\n",
+				    "%ju (%d); retaining vnode for retry "
+				    "[H1DBG usecount=%d holdcnt=%d mode=%o "
+				    "nlink=%d flags=%x dtime=%u vtype=%d]\n",
 				    ip->i_e2fs->e2fs_fsmnt,
-				    (uintmax_t)ip->i_number, error);
+				    (uintmax_t)ip->i_number, error,
+				    vp->v_usecount, vp->v_holdcnt, ip->i_mode,
+				    (int)ip->i_nlink, ip->i_flag, ip->i_dtime,
+				    vp->v_type);
 		}
 		goto out;
 	}
@@ -681,6 +686,13 @@ ext2_reclaim(struct vop_reclaim_args *ap)
 	struct vnode *vp = ap->a_vp;
 
 	ip = VTOI(vp);
+	if (ip->i_nlink == 0 && ip->i_mode == 0 &&
+	    (ip->i_flag & IN_ORPHAN_RELEASED) == 0)
+		printf("ext2fs: H1DBG reclaiming unreleased zero-mode "
+		    "inode %ju [usecount=%d holdcnt=%d flags=%x "
+		    "dtime=%u vtype=%d]\n", (uintmax_t)ip->i_number,
+		    vp->v_usecount, vp->v_holdcnt, ip->i_flag,
+		    ip->i_dtime, vp->v_type);
 	if (ip->i_flag & IN_LAZYMOD) {
 		ip->i_flag |= IN_MODIFIED;
 		ext2_update(vp, 0);
