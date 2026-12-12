@@ -521,14 +521,20 @@ ext2_orphan_drain(struct ext2mount *ump, const char *context)
 			break;
 		}
 
-		if (ip->i_vnode->v_usecount > 0) {
-			/*
-			 * Never reclaim a file that is still open.  Nothing
-			 * should be open by the time the list is drained,
-			 * but truncating a live inode would discard writes
-			 * that have not reached the disk, so leave it listed
-			 * and say so.
-			 */
+		/*
+		 * Never reclaim a file that is still open.  Nothing should
+		 * be open by the time the list is drained, but truncating
+		 * a live inode would discard writes that have not reached
+		 * the disk, so leave it listed and say so.
+		 *
+		 * The vnode was obtained with VFS_VGET above, which always
+		 * nets one usecount reference for the caller
+		 * (vget_finish_ref), so usecount == 1 here means the drain
+		 * itself is the only holder.  Testing > 0 instead made
+		 * every entry look still-open and the release below
+		 * unreachable.
+		 */
+		if (ip->i_vnode->v_usecount > 1) {
 			printf("ext2fs: %s: orphan inode %u still open, "
 			    "leaving it listed [H1DBG usecount=%d holdcnt=%d "
 			    "mode=%o nlink=%d flags=%x dtime=%u vtype=%d]\n",
