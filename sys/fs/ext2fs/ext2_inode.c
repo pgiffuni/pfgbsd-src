@@ -677,6 +677,36 @@ out:
 }
 
 /*
+ * Whether the inode bitmap still marks this inode allocated.
+ * Returns 1 if allocated, 0 if free, -1 on read error.  A
+ * zero-mode inode reached through ext2_vget (ESTALE) normally has
+ * its bit clear already; a retained inode whose release failed
+ * part-way (see ext2_inactive) has it set, and freeing the in-core
+ * inode without freeing the number strands the allocation.
+ */
+static int
+ext2_inode_bitmap_allocated(struct inode *ip)
+{
+	struct m_ext2fs *fs;
+	struct buf *bp;
+	int cg, error;
+
+	fs = ip->i_e2fs;
+	if (fs == NULL || ip->i_number == 0)
+		return (-1);
+	cg = ino_to_cg(fs, ip->i_number);
+	error = bread(ip->i_devvp,
+	    fsbtodb(fs, e2fs_gd_get_i_bitmap(&fs->e2fs_gd[cg])),
+	    (int)fs->e2fs_bsize, NOCRED, &bp);
+	if (error != 0)
+		return (-1);
+	error = !isclr((char *)bp->b_data,
+	    (ip->i_number - 1) % fs->e2fs_ipg);
+	brelse(bp);
+	return (error);
+}
+
+/*
  * Reclaim an inode so that it can be used for other purposes.
  */
 int
@@ -684,15 +714,61 @@ ext2_reclaim(struct vop_reclaim_args *ap)
 {
 	struct inode *ip;
 	struct vnode *vp = ap->a_vp;
+	int error;
 
 	ip = VTOI(vp);
+	/*
+	 * Last-chance recovery for a zero-mode, zero-link inode whose
+	 * orphan release never completed (IN_ORPHAN_RELEASED clear):
+	 * reclaim is about to discard the in-core inode, after which
+	 * nothing can complete the release -- the on-disk zero-mode
+	 * dinode is unreachable through ext2_vget (ESTALE) and its
+	 * inode number stays allocated forever.  This covers both
+	 * inodes still reachable from the orphan head and inodes
+	 * already detached from it (ext2_orphan_release tolerates
+	 * ENOENT from the chain unlink and still frees the number).
+	 *
+	 * Guards by state:
+	 *   already released          -- flag set: normal reclaim.
+	 *   unlink in progress        -- IN_ORPHAN_UNLINK set: another
+	 *     thread owns the detach (and holds a reference, so this
+	 *     reclaim is a same-thread recursion); do not interfere.
+	 *   bitmap bit already clear  -- a genuinely free inode seen
+	 *     through a failed vget: nothing to free, and
+	 *     ext2_vfree would panic on a double free.
+	 *   live mode / nonzero links -- untouched: existing reclaim
+	 *     semantics for those inodes are unchanged.
+	 *
+	 * The release attempt is best-effort at reclaim time: the
+	 * chain walk inside it may still fail (EBUSY/ESTALE on a
+	 * predecessor), in which case the in-core inode is freed as
+	 * before and the allocation is lost, now at least reported.
+	 * Nested reclaim is bounded in practice: a walk that meets a
+	 * hash-miss zero-mode predecessor recurses through that
+	 * vnode's ESTALE vgone/reclaim once, and the nested release
+	 * either completes at the head or fails there.
+	 */
 	if (ip->i_nlink == 0 && ip->i_mode == 0 &&
-	    (ip->i_flag & IN_ORPHAN_RELEASED) == 0)
-		printf("ext2fs: H1DBG reclaiming unreleased zero-mode "
-		    "inode %ju [usecount=%d holdcnt=%d flags=%x "
-		    "dtime=%u vtype=%d]\n", (uintmax_t)ip->i_number,
-		    vp->v_usecount, vp->v_holdcnt, ip->i_flag,
-		    ip->i_dtime, vp->v_type);
+	    (ip->i_flag & IN_ORPHAN_RELEASED) == 0 &&
+	    (ip->i_flag & IN_ORPHAN_UNLINK) == 0 &&
+	    ip->i_number != 0) {
+		int allocated;
+
+		allocated = ext2_inode_bitmap_allocated(ip);
+		if (allocated > 0) {
+			error = ext2_orphan_release(ip);
+			if (error != 0)
+				printf("ext2fs: %s: could not release "
+				    "inode %ju (%d) at reclaim; inode "
+				    "number will be lost\n",
+				    ip->i_e2fs->e2fs_fsmnt,
+				    (uintmax_t)ip->i_number, error);
+		} else if (allocated < 0 && ip->i_e2fs != NULL)
+			printf("ext2fs: %s: cannot read inode bitmap "
+			    "for unreleased inode %ju at reclaim\n",
+			    ip->i_e2fs->e2fs_fsmnt,
+			    (uintmax_t)ip->i_number);
+	}
 	if (ip->i_flag & IN_LAZYMOD) {
 		ip->i_flag |= IN_MODIFIED;
 		ext2_update(vp, 0);
