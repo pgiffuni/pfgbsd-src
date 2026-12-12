@@ -20,7 +20,9 @@
 # and the free-inode counters agree with the bitmap:
 #
 #   s_last_orphan == 0, chain length 0, no counter inconsistency,
-#   e2fsck -fn clean.
+#   no allocated zero-mode inodes beyond the reserved range (this
+#   catches reachability-loss leaks that an empty chain walk and
+#   agreeing counters would otherwise hide), e2fsck -fn clean.
 #
 # The "could not release inode" kernel diagnostic count is advisory:
 # a run that happens to serialize all releases exercises nothing, and
@@ -173,6 +175,9 @@ grep -q "BLOCK COUNTER INCONSISTENCY" /tmp/ext2orphan-forensics.txt &&
 grep -q "DIRECTORY COUNT INCONSISTENCY" /tmp/ext2orphan-forensics.txt &&
     bad "directory counts disagree (see /tmp/ext2orphan-forensics.txt)" ||
     ok "directory counts agree (group bg_ndirs vs bitmap-derived)"
+grep -q "allocated zero-mode inodes beyond reserved: 0" /tmp/ext2orphan-forensics.txt &&
+    ok "no leaked allocated zero-mode inodes" ||
+    bad "leaked allocated zero-mode inodes remain (see /tmp/ext2orphan-forensics.txt)"
 
 if command -v e2fsck >/dev/null 2>&1; then
 	if e2fsck -fn "$IMG" > /tmp/ext2orphan-e2fsck.txt 2>&1; then

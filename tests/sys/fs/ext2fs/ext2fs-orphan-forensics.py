@@ -102,6 +102,9 @@ class Image:
         self.bpg = u32(SB_BLOCKS_PER_GROUP)
         self.ipg = u32(SB_INODES_PER_GROUP)
         self.rev = u32(SB_REV_LEVEL)
+        self.first_ino = u32(SB_FIRST_INO) if self.rev > 0 else 11
+        if self.first_ino < 11:
+            self.first_ino = 11
         self.incompat = u32(SB_FEATURES_INCOMPAT)
         self.last_orphan = u32(SB_LAST_ORPHAN)
         self.inode_size = u16(SB_INODE_SIZE) if self.rev > 0 else 128
@@ -475,6 +478,20 @@ def main(argv):
               f"listed-but-bitmap-free={listed_freed} "
               f"listed-unreleased(mode!=0,links=0)={listed_unreleased} "
               f"listed-zero-mode(H1 signature)={listed_zeromode}")
+
+    # Whole-image enumeration: allocated zero-mode inodes beyond the
+    # reserved range are leaked allocations whether or not they are
+    # still reachable from s_last_orphan.  (Reserved inodes below
+    # s_first_ino are normally bitmap-allocated with mode 0.)
+    leaked = []
+    for ino in range(img.first_ino, img.icount + 1):
+        if not img.inode_bitmap_alloc(ino):
+            continue
+        ip = img.inode(ino)
+        if ip and ip["mode"] == 0 and ip["nlink"] == 0:
+            leaked.append(ino)
+    print(f"allocated zero-mode inodes beyond reserved: {len(leaked)}"
+          + (f" {leaked[:64]}" if leaked else ""))
     return 0
 
 
