@@ -483,15 +483,28 @@ def main(argv):
     # reserved range are leaked allocations whether or not they are
     # still reachable from s_last_orphan.  (Reserved inodes below
     # s_first_ino are normally bitmap-allocated with mode 0.)
+    # The live-mode sibling class -- allocated, mode != 0, links ==
+    # 0, release never started (ext2fs5a inode 10095, orphan-added
+    # while still open, head lost, reclaim discarded it) -- is
+    # equally unreachable and equally a leak; after a clean
+    # unmount the count of both classes beyond reserved is zero.
     leaked = []
+    leaked_live = []
     for ino in range(img.first_ino, img.icount + 1):
         if not img.inode_bitmap_alloc(ino):
             continue
         ip = img.inode(ino)
-        if ip and ip["mode"] == 0 and ip["nlink"] == 0:
+        if not ip or ip["nlink"] != 0:
+            continue
+        if ip["mode"] == 0:
             leaked.append(ino)
+        else:
+            leaked_live.append(ino)
     print(f"allocated zero-mode inodes beyond reserved: {len(leaked)}"
           + (f" {leaked[:64]}" if leaked else ""))
+    print(f"allocated live-mode zero-link inodes beyond reserved: "
+          f"{len(leaked_live)}"
+          + (f" {leaked_live[:64]}" if leaked_live else ""))
     return 0
 
 
