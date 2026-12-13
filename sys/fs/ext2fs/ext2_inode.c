@@ -695,12 +695,15 @@ ext2_reclaim(struct vop_reclaim_args *ap)
 
 	ip = VTOI(vp);
 	/*
-	 * Last-chance recovery for a zero-mode, zero-link inode whose
-	 * orphan release never completed (IN_ORPHAN_RELEASED clear):
+	 * Last-chance recovery for a zero-link inode whose orphan
+	 * release never completed (IN_ORPHAN_RELEASED clear):
 	 * reclaim is about to discard the in-core inode, after which
-	 * nothing can complete the release -- the on-disk zero-mode
-	 * dinode is unreachable through ext2_vget (ESTALE) and its
-	 * inode number stays allocated forever.  This covers both
+	 * nothing can complete the release and its inode number
+	 * stays allocated forever -- for a zero-mode inode through
+	 * ext2_vget returning ESTALE, for a live-mode inode (release
+	 * never ran at all, e.g. still open when unlinked and never
+	 * inactive-released before unmount flush, then lost from
+	 * the chain head) by simple unreachability.  This covers
 	 * inodes still reachable from the orphan head and inodes
 	 * already detached from it (ext2_orphan_release tolerates
 	 * ENOENT from the chain unlink and still frees the number).
@@ -713,8 +716,13 @@ ext2_reclaim(struct vop_reclaim_args *ap)
 	 *   bitmap bit already clear  -- a genuinely free inode seen
 	 *     through a failed vget: nothing to free, and
 	 *     ext2_vfree would panic on a double free.
-	 *   live mode / nonzero links -- untouched: existing reclaim
-	 *     semantics for those inodes are unchanged.
+	 *   nonzero links             -- untouched: existing reclaim
+	 *     semantics for live inodes are unchanged.  A zero-link
+	 *     inode reaches reclaim only with no references left
+	 *     (or forced by unmount vflush, fds already revoked),
+	 *     so running the ordinary first-time release here --
+	 *     live mode included -- cannot truncate a file anyone
+	 *     can still use.
 	 *
 	 * The release attempt is best-effort at reclaim time: the
 	 * chain walk inside it may still fail (EBUSY/ESTALE on a
@@ -725,7 +733,7 @@ ext2_reclaim(struct vop_reclaim_args *ap)
 	 * vnode's ESTALE vgone/reclaim once, and the nested release
 	 * either completes at the head or fails there.
 	 */
-	if (ip->i_nlink == 0 && ip->i_mode == 0 &&
+	if (ip->i_nlink == 0 &&
 	    (ip->i_flag & IN_ORPHAN_RELEASED) == 0 &&
 	    (ip->i_flag & IN_ORPHAN_UNLINK) == 0 &&
 	    ip->i_number != 0) {
