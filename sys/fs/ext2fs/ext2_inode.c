@@ -684,36 +684,6 @@ out:
 }
 
 /*
- * Whether the inode bitmap still marks this inode allocated.
- * Returns 1 if allocated, 0 if free, -1 on read error.  A
- * zero-mode inode reached through ext2_vget (ESTALE) normally has
- * its bit clear already; a retained inode whose release failed
- * part-way (see ext2_inactive) has it set, and freeing the in-core
- * inode without freeing the number strands the allocation.
- */
-static int
-ext2_inode_bitmap_allocated(struct inode *ip)
-{
-	struct m_ext2fs *fs;
-	struct buf *bp;
-	int cg, error;
-
-	fs = ip->i_e2fs;
-	if (fs == NULL || ip->i_number == 0)
-		return (-1);
-	cg = ino_to_cg(fs, ip->i_number);
-	error = bread(ip->i_devvp,
-	    fsbtodb(fs, e2fs_gd_get_i_bitmap(&fs->e2fs_gd[cg])),
-	    (int)fs->e2fs_bsize, NOCRED, &bp);
-	if (error != 0)
-		return (-1);
-	error = !isclr((char *)bp->b_data,
-	    (ip->i_number - 1) % fs->e2fs_ipg);
-	brelse(bp);
-	return (error);
-}
-
-/*
  * Reclaim an inode so that it can be used for other purposes.
  */
 int

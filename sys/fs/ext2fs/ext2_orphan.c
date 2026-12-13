@@ -340,6 +340,36 @@ ext2_orphan_unlink(struct inode *ip, uint32_t next)
 }
 
 /*
+ * Whether the inode bitmap still marks this inode allocated.
+ * Returns 1 if allocated, 0 if free, -1 on read error.  A
+ * zero-mode inode reached through ext2_vget (ESTALE) normally has
+ * its bit clear already; a retained inode whose release failed
+ * part-way (see ext2_inactive) has it set, and freeing the in-core
+ * inode without freeing the number strands the allocation.
+ */
+int
+ext2_inode_bitmap_allocated(struct inode *ip)
+{
+	struct m_ext2fs *fs;
+	struct buf *bp;
+	int cg, error;
+
+	fs = ip->i_e2fs;
+	if (fs == NULL || ip->i_number == 0)
+		return (-1);
+	cg = ino_to_cg(fs, ip->i_number);
+	error = bread(ip->i_devvp,
+	    fsbtodb(fs, e2fs_gd_get_i_bitmap(&fs->e2fs_gd[cg])),
+	    (int)fs->e2fs_bsize, NOCRED, &bp);
+	if (error != 0)
+		return (-1);
+	error = !isclr((char *)bp->b_data,
+	    (ip->i_number - 1) % fs->e2fs_ipg);
+	brelse(bp);
+	return (error);
+}
+
+/*
  * Release an inode whose last link is gone.
  *
  * The inode is truncated, detached from the orphan list if it is on it,
@@ -363,7 +393,7 @@ ext2_orphan_release(struct inode *ip)
 	struct m_ext2fs *fs;
 	struct vnode *vp;
 	uint32_t next;
-	int mode, error;
+	int allocated, mode, error;
 
 	fs = ip->i_e2fs;
 	vp = ip->i_vnode;
@@ -428,6 +458,24 @@ ext2_orphan_release(struct inode *ip)
 	error = ext2_update(vp, 1);
 	if (error)
 		return (error);
+
+	/*
+	 * The number may already be free: a stale chain successor
+	 * naming a long-released inode reaches here through the
+	 * ext2_vget error path (fresh zero-mode ip, vgone ->
+	 * ext2_inactive retry), and ext2_vfree panics on a clear
+	 * bitmap bit.  Treat an already-free number as a completed
+	 * release instead of freeing it twice; an unreadable bitmap
+	 * fails the release so the caller retains and retries.
+	 */
+	allocated = ext2_inode_bitmap_allocated(ip);
+	if (allocated == 0) {
+		ip->i_flag |= IN_ORPHAN_RELEASED;
+		EXT2_CRASH(EXT2_CRASH_AFTER_ORPHAN_REMOVE);
+		return (0);
+	}
+	if (allocated < 0)
+		return (EIO);
 
 	ext2_vfree(vp, ip->i_number, mode);
 	/*
