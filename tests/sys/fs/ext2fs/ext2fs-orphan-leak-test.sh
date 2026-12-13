@@ -178,6 +178,9 @@ grep -q "DIRECTORY COUNT INCONSISTENCY" /tmp/ext2orphan-forensics.txt &&
 grep -q "allocated zero-mode inodes beyond reserved: 0" /tmp/ext2orphan-forensics.txt &&
     ok "no leaked allocated zero-mode inodes" ||
     bad "leaked allocated zero-mode inodes remain (see /tmp/ext2orphan-forensics.txt)"
+grep -q "allocated live-mode zero-link inodes beyond reserved: 0" /tmp/ext2orphan-forensics.txt &&
+    ok "no leaked allocated live-mode zero-link inodes" ||
+    bad "leaked allocated live-mode zero-link inodes remain (see /tmp/ext2orphan-forensics.txt)"
 
 if command -v e2fsck >/dev/null 2>&1; then
 	if e2fsck -fn "$IMG" > /tmp/ext2orphan-e2fsck.txt 2>&1; then
