@@ -825,25 +825,28 @@ ext2_valloc(struct vnode *pvp, int mode, struct ucred *cred, struct vnode **vpp)
 	td = curthread;
 	EXT2_DEBUG_CREATE("valloc: parent ino=%ju mode=0%o, allocated ino=%ju", 
 	    (uintmax_t)pip->i_number, mode, (uintmax_t)ino);
+	/*
+	 * ext2_hashalloc's allocator drops EXT2_LOCK on success (see
+	 * the contract at ext2_hashalloc), so there is no lock to
+	 * release on any path below; the failure path that reaches
+	 * noinodes still holds it and unlocks there.
+	 */
 	error = vfs_hash_get(ump->um_mountp, ino, LK_EXCLUSIVE, td, vpp, NULL, NULL);
 	if (error) {
-		EXT2_UNLOCK(ump);
 		EXT2_DEBUG_CREATE("valloc: vfs_hash_get error=%d", error);
 		return (error);
 	}
-		if (*vpp != NULL) {
-			struct vnode *vp = *vpp;
-			if (vp->v_type == VNON || VN_IS_DOOMED(vp)) {
-				EXT2_DEBUG_CREATE("valloc: hash hit ino=%ju v_type=%d doomed=%d -> ESTALE",
-				    (uintmax_t)ino, vp->v_type, (int)VN_IS_DOOMED(vp));
-				vput(vp);
-				*vpp = NULL;
-				EXT2_UNLOCK(ump);
-				return (ESTALE);
-			}
+	if (*vpp != NULL) {
+		struct vnode *vp = *vpp;
+		if (vp->v_type == VNON || VN_IS_DOOMED(vp)) {
+			EXT2_DEBUG_CREATE("valloc: hash hit ino=%ju v_type=%d doomed=%d -> ESTALE",
+			    (uintmax_t)ino, vp->v_type, (int)VN_IS_DOOMED(vp));
+			vput(vp);
+			*vpp = NULL;
+			return (ESTALE);
+		}
 		EXT2_DEBUG_CREATE("valloc: hash hit ino=%ju v_type=%d -> reuse",
 		    (uintmax_t)ino, vp->v_type);
-		EXT2_UNLOCK(ump);
 		return (0);
 	}
 	EXT2_DEBUG_CREATE("valloc: hash miss ino=%ju, creating new vnode", (uintmax_t)ino);
