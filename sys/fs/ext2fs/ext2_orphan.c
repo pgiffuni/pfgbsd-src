@@ -393,7 +393,7 @@ ext2_orphan_release(struct inode *ip)
 	struct m_ext2fs *fs;
 	struct vnode *vp;
 	uint32_t next;
-	int allocated, mode, error;
+	int mode, error;
 
 	fs = ip->i_e2fs;
 	vp = ip->i_vnode;
@@ -463,21 +463,15 @@ ext2_orphan_release(struct inode *ip)
 	 * The number may already be free: a stale chain successor
 	 * naming a long-released inode reaches here through the
 	 * ext2_vget error path (fresh zero-mode ip, vgone ->
-	 * ext2_inactive retry), and ext2_vfree panics on a clear
-	 * bitmap bit.  Treat an already-free number as a completed
-	 * release instead of freeing it twice; an unreadable bitmap
-	 * fails the release so the caller retains and retries.
+	 * ext2_inactive retry).  ext2_vfree checks the bit
+	 * atomically under its bitmap buffer and returns ENOENT
+	 * for an already-free number; treat that as a completed
+	 * release.  Any other error (unreadable bitmap) fails the
+	 * release so the caller retains and retries.
 	 */
-	allocated = ext2_inode_bitmap_allocated(ip);
-	if (allocated == 0) {
-		ip->i_flag |= IN_ORPHAN_RELEASED;
-		EXT2_CRASH(EXT2_CRASH_AFTER_ORPHAN_REMOVE);
-		return (0);
-	}
-	if (allocated < 0)
-		return (EIO);
-
-	ext2_vfree(vp, ip->i_number, mode);
+	error = ext2_vfree(vp, ip->i_number, mode);
+	if (error != 0 && error != ENOENT)
+		return (error);
 	/*
 	 * The inode number is back with the allocator.  Record that
 	 * the release completed: a zero-mode inode without this flag

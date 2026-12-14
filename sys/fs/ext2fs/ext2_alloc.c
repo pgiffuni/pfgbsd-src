@@ -1932,6 +1932,19 @@ ext2_blkfree(struct inode *ip, e4fs_daddr_t bno, long size)
 /*
  * Free an inode.
  *
+ * Idempotent on an already-free number: the bitmap bit is
+ * checked here, under the held bitmap buffer, and a clear bit
+ * returns ENOENT with no counter changes (the SDT probe still
+ * records the attempt).  Checking in the caller and then
+ * calling here would leave a check/use race between two
+ * in-core instances of the same number -- a stale orphan
+ * successor reaches release through a fresh ghost inode while
+ * the original may have been freed through a different vnode
+ * (log0717 panicked on exactly this).  Atomicity here makes
+ * the protection independent of vnode-instance assumptions.
+ * The range panic above stays: that is genuine corruption,
+ * not a lifecycle race.  A bitmap read error is propagated
+ * instead of being reported as success.
  */
 int
 ext2_vfree(struct vnode *pvp, ino_t ino, int mode)
@@ -1955,15 +1968,15 @@ ext2_vfree(struct vnode *pvp, ino_t ino, int mode)
 	    fsbtodb(fs, e2fs_gd_get_i_bitmap(&fs->e2fs_gd[cg])),
 	    (int)fs->e2fs_bsize, NOCRED, &bp);
 	if (error) {
-		return (0);
+		return (error);
 	}
 	ibp = (char *)bp->b_data;
 	ino = (ino - 1) % fs->e2fs_ipg;
 	if (isclr(ibp, ino)) {
 		SDT_PROBE2(ext2fs, , alloc, ext2_vfree_doublefree,
 		    fs->e2fs_fsmnt, ino);
-		if (fs->e2fs_ronly == 0)
-			panic("ext2_vfree: freeing free inode");
+		brelse(bp);
+		return (ENOENT);
 	}
 	clrbit(ibp, ino);
 	EXT2_LOCK(ump);
