@@ -153,3 +153,34 @@ Until item 1's merge actually lands, Linux-side development (U.3.2+)
 proceeds against a clean-room portable backend with libext2fs-shaped
 interfaces (same structs/functions), so the eventual swap is mechanical.
 No production code was changed by this audit.
+
+## U.3.7A integration outcome (executed after this audit)
+
+Landed in two commits on `ext2-growfs`:
+
+- `380fdd18bd3` — libext2fs + shared sources + wiring imported;
+  kernel `ext2_csum.c` reconciled (diff vs the branch file is exactly
+  the reapplied Phase-K protections: `ext2_gd_load()` snapshot +
+  bounds check in both bitmap verify functions; allocator lock
+  bracketing untouched). `ext2fs.h` gained a self-include of
+  `<sys/queue.h>` for its STAILQ list.
+- `39d8b9b3338` — growfs backend now calls the shared pure checksum
+  functions and shared `ext2_sbget()`; its private crc32c/crc16/SB/GD/
+  bitmap/inode implementations are deleted (206 lines removed).
+  Feature bits come solely from canonical `<fs/ext2fs/ext2fs.h>`
+  (`EXT2F_*`); the backend's local EXT2G_* feature definitions are
+  gone, with drift-guard static asserts for scope-critical bits.
+  The `ext2grow*` API and `ext2_io` boundary are unchanged.
+
+Verification: full Linux regression suite passes against the shared
+code (built from tree sources); kernel files pass clang
+`-fsyntax-only`. Native build attempts on this host: `bmake` stops at
+missing staged FreeBSD headers (`sys/disklabel.h`, generated
+`errno.h`/`stdint.h` — both are buildworld-stage artifacts), so a
+linked native build is **not** claimed. As a stronger-than-syntax
+check, libext2fs objects (type/sblock/group/block/inode/journal),
+shared ext2_csum.o/ext2_sb.o and the backend all compile cleanly
+with `clang --target=x86_64-unknown-freebsd` against staged FreeBSD
+headers (object level only, no link). Remaining for a FreeBSD host:
+full `buildworld`/`buildkernel` with the new wiring, growfs Makefile
+integration, and the U.3.7 kernel acceptance matrix.
