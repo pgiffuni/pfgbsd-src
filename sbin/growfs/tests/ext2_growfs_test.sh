@@ -1,10 +1,11 @@
 #!/bin/sh
-# Linux test driver for the portable ext2 growfs backend
-# (../ext2_growfs.c).  Requires e2fsprogs (mke2fs/e2fsck/debugfs) as a
-# test oracle only; the backend itself has no e2fsprogs dependency.
-# Builds the test driver into a temp dir and runs the U.3 matrix:
+# Test driver for the portable ext2 growfs backend (../ext2_growfs.c).
+# Requires e2fsprogs (mke2fs/e2fsck/debugfs) as a test oracle only; the
+# backend itself has no e2fsprogs dependency.  Builds the test driver
+# into a temp dir and runs the growth test matrix:
 # basic/within-group/GDT-boundary/relocation/flex/legacy/4K/sparse2,
-# data preservation, negative rejection (device unchanged), faults.
+# repeated growth, data preservation, negative rejection (device
+# unchanged), and fault injection.
 set -u
 cd "$(dirname "$0")" || exit 1
 SCRIPTDIR=$PWD
@@ -13,7 +14,10 @@ HDRDIR=..
 WORK=$(mktemp -d /tmp/ext2growfs.XXXXXX) || exit 1
 trap 'rm -rf "$WORK"' EXIT
 BIN="$WORK/ext2_growfs_test"
-cc -O2 -std=gnu17 -Wall -Wextra -D_GNU_SOURCE -I "$HDRDIR" \
+# Portable endian.h shim for hosts whose <sys/endian.h> differs.
+mkdir -p "$WORK/shim/sys"
+printf '#pragma once\n#include <endian.h>\n' > "$WORK/shim/sys/endian.h"
+cc -O2 -std=gnu17 -Wall -Wextra -I "$WORK/shim" -I "$HDRDIR" \
     -o "$BIN" "$SRC" ext2_growfs_test.c || exit 1
 fail=0
 mkimg() { # file size-mib [features]
