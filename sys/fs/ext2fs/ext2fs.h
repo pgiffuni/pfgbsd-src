@@ -183,6 +183,8 @@ struct m_ext2fs {
 	int32_t  e2fs_uhash;	  /* 3 if hash should be signed, 0 if not */
 	uint32_t e2fs_csum_seed;  /* sb checksum seed */
 	uint64_t e2fs_maxsymlinklen; /* max size of short symlink */
+	/* Retired descriptor arrays for safe reclamation after reload. */
+	STAILQ_HEAD(, ext2_gd_retired) e2fs_gd_retired;
 };
 
 /* cluster summary information */
@@ -190,6 +192,16 @@ struct m_ext2fs {
 struct csum {
 	int8_t   cs_init; /* cluster summary has been initialized */
 	int32_t *cs_sum;  /* cluster summary array */
+};
+
+/*
+ * Retired descriptor array entry for safe reclamation after reload.
+ * Old descriptor arrays are added to this list and freed at unmount.
+ */
+struct ext2_gd_retired {
+	struct ext2_gd *gd;
+	uint32_t gcount;
+	STAILQ_ENTRY(ext2_gd_retired) link;
 };
 
 /*

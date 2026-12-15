@@ -409,6 +409,17 @@ int	ext2_ei_csum_verify(struct inode *, struct ext2fs_dinode *);
 void	ext2_ei_csum_set(struct inode *, struct ext2fs_dinode *);
 int	ext2_gd_csum_verify(struct m_ext2fs *, struct cdev *);
 void	ext2_gd_csum_set(struct m_ext2fs *);
+
+/* Safe atomic descriptor array access for count-bounded readers. */
+static inline struct ext2_gd *
+ext2_gd_load(struct m_ext2fs *fs, uint32_t *gcountp)
+{
+	uint32_t gcount = atomic_load_acq_32(&fs->e2fs_gcount);
+	if (gcountp)
+		*gcountp = gcount;
+	return (struct ext2_gd *)atomic_load_ptr((uintptr_t *)&fs->e2fs_gd);
+}
+
 /* Flags to low-level allocation routines.
  * The low 16-bits are reserved for IO_ flags from vnode.h.
  *

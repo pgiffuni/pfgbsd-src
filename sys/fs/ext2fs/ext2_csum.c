@@ -489,16 +489,22 @@ int
 ext2_gd_i_bitmap_csum_verify(struct m_ext2fs *fs, int cg, struct buf *bp)
 {
 	uint32_t hi, provided, calculated;
+	uint32_t gcount;
+	struct ext2_gd *gd;
 
 	if (!EXT2_HAS_RO_COMPAT_FEATURE(fs, EXT2F_ROCOMPAT_METADATA_CKSUM))
 		return (0);
 
-	provided = le16toh(fs->e2fs_gd[cg].ext4bgd_i_bmap_csum);
+	gd = ext2_gd_load(fs, &gcount);
+	if ((uint32_t)cg >= gcount)
+		return (EINVAL);
+
+	provided = le16toh(gd[cg].ext4bgd_i_bmap_csum);
 	calculated = calculate_crc32c(fs->e2fs_csum_seed, bp->b_data,
 	    fs->e2fs_ipg / 8);
 	if (le16toh(fs->e2fs->e3fs_desc_size) >=
 	    EXT2_BG_INODE_BITMAP_CSUM_HI_END) {
-		hi = le16toh(fs->e2fs_gd[cg].ext4bgd_i_bmap_csum_hi);
+		hi = le16toh(gd[cg].ext4bgd_i_bmap_csum_hi);
 		provided |= (hi << 16);
 	} else
 		calculated &= 0xFFFF;
@@ -530,16 +536,22 @@ int
 ext2_gd_b_bitmap_csum_verify(struct m_ext2fs *fs, int cg, struct buf *bp)
 {
 	uint32_t hi, provided, calculated, size;
+	uint32_t gcount;
+	struct ext2_gd *gd;
 
 	if (!EXT2_HAS_RO_COMPAT_FEATURE(fs, EXT2F_ROCOMPAT_METADATA_CKSUM))
 		return (0);
 
+	gd = ext2_gd_load(fs, &gcount);
+	if ((uint32_t)cg >= gcount)
+		return (EINVAL);
+
 	size = fs->e2fs_fpg / 8;
-	provided = le16toh(fs->e2fs_gd[cg].ext4bgd_b_bmap_csum);
+	provided = le16toh(gd[cg].ext4bgd_b_bmap_csum);
 	calculated = calculate_crc32c(fs->e2fs_csum_seed, bp->b_data, size);
 	if (le16toh(fs->e2fs->e3fs_desc_size) >=
 	    EXT2_BG_BLOCK_BITMAP_CSUM_HI_LOCATION) {
-		hi = le16toh(fs->e2fs_gd[cg].ext4bgd_b_bmap_csum_hi);
+		hi = le16toh(gd[cg].ext4bgd_b_bmap_csum_hi);
 		provided |= (hi << 16);
 	} else
 		calculated &= 0xFFFF;
