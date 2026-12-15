@@ -37,6 +37,7 @@
 #ifndef _FS_EXT2FS_EXT2FS_H_
 #define	_FS_EXT2FS_EXT2FS_H_
 
+#include <sys/queue.h>
 #include <sys/types.h>
 
 /*
