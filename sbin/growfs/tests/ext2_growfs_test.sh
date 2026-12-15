@@ -7,6 +7,7 @@
 # data preservation, negative rejection (device unchanged), faults.
 set -u
 cd "$(dirname "$0")" || exit 1
+SCRIPTDIR=$PWD
 SRC=../ext2_growfs.c
 HDRDIR=..
 WORK=$(mktemp -d /tmp/ext2growfs.XXXXXX) || exit 1
@@ -63,6 +64,36 @@ grow T9-ss2 ss2.img 80M
 truncate -s 16M k4.img
 mke2fs -q -t ext4 -b 4096 -I 256 -O "^64bit,^has_journal" k4.img || exit 1
 grow T8-4k k4.img 256M
+
+# Repeated growth on one image (gdb 1->2->3->4), e2fsck + resize
+# inode sanity after every step.
+mkimg rep.img 16M "resize_inode,metadata_csum,^64bit,^has_journal,^flex_bg"
+for tsz in 24M 264M 520M 776M; do
+	truncate -s $tsz rep.img
+	"$BIN" rep.img 0 >/dev/null || { echo "FAIL REP grow $tsz"; fail=1; }
+	chk "REP-$tsz" rep.img
+	if debugfs -R "stat <7>" rep.img 2>/dev/null | grep -q "BLOCKS:"; then
+		echo "PASS REP-resize-inode $tsz"
+	else
+		echo "FAIL REP-resize-inode $tsz"; fail=1
+	fi
+done
+
+# Repeated growth across the beyond-reserved relocation boundary
+# (crafted reserved=1 fixture; gdb 1->2 (consume) ->3 ->4 (relocate)).
+cp base.img rel.img
+python3 "$SCRIPTDIR/craft_small_reserved.py" rel.img >/dev/null || exit 1
+chk REL-craft rel.img
+for tsz in 264M 520M 776M; do
+	truncate -s $tsz rel.img
+	"$BIN" rel.img 0 >/dev/null || { echo "FAIL REL grow $tsz"; fail=1; }
+	chk "REL-$tsz" rel.img
+	if debugfs -R "stat <7>" rel.img 2>/dev/null | grep -q "BLOCKS:"; then
+		echo "PASS REL-resize-inode $tsz"
+	else
+		echo "FAIL REL-resize-inode $tsz"; fail=1
+	fi
+done
 
 # Negatives must reject without modifying any byte.
 neg() { # name file
