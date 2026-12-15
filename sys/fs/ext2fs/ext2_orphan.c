@@ -406,10 +406,36 @@ ext2_orphan_release(struct inode *ip)
 
 	EXT2_CRASH(EXT2_CRASH_IN_ORPHAN_TRUNC);
 	error = ext2_truncate(vp, 0, 0, NOCRED, curthread);
-	if (error)
+	if (error == ENXIO) {
+		/*
+		 * The vnode's buffers are already invalidated (dead
+		 * bufobj): release reached us from reclaim, which
+		 * vgonel invokes after vinvalbuf.  File block buffers
+		 * can no longer be bread, so the blocks cannot be
+		 * freed here -- but the device-vnode steps below
+		 * (slot update, chain detach, number free) still
+		 * work, and recovering the inode number beats
+		 * leaking the inode with its blocks.  The leaked
+		 * block bits are consistent (superblock, group and
+		 * bitmap agree) and fsck-reclaimable.  ext2fs6a
+		 * inode 219080 died exactly here: 70k blocks512
+		 * still allocated, mode intact, release aborted.
+		 * A genuinely dead device fails the steps below
+		 * instead, so this tolerance cannot mask it.
+		 */
+		printf("ext2fs: %s: inode %ju: cannot free blocks "
+		    "at release (ENXIO, buffers gone); blocks "
+		    "will leak\n", fs->e2fs_fsmnt,
+		    (uintmax_t)ip->i_number);
+	} else if (error)
 		return (error);
 
-	ext2_extattr_free(ip);
+	error = ext2_extattr_free(ip);
+	if (error == ENXIO)
+		printf("ext2fs: %s: inode %ju: cannot free xattr "
+		    "blocks at release (ENXIO, buffers gone); "
+		    "blocks will leak\n", fs->e2fs_fsmnt,
+		    (uintmax_t)ip->i_number);
 
 	ip->i_rdev = 0;
 	mode = ip->i_mode;
