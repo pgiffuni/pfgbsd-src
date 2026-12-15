@@ -14,11 +14,25 @@ HDRDIR=..
 WORK=$(mktemp -d /tmp/ext2growfs.XXXXXX) || exit 1
 trap 'rm -rf "$WORK"' EXIT
 BIN="$WORK/ext2_growfs_test"
-# Portable endian.h shim for hosts whose <sys/endian.h> differs.
-mkdir -p "$WORK/shim/sys"
+# Header shim: canonical ext2 headers + crc16/queue from the tree,
+# plus minimal endian/gsb_crc32 wrappers for non-FreeBSD hosts.
+mkdir -p "$WORK/shim/sys" "$WORK/shim/fs/ext2fs"
 printf '#pragma once\n#include <endian.h>\n' > "$WORK/shim/sys/endian.h"
-cc -O2 -std=gnu17 -Wall -Wextra -I "$WORK/shim" -I "$HDRDIR" \
-    -o "$BIN" "$SRC" ext2_growfs_test.c || exit 1
+printf '#pragma once\n#include <stdint.h>\nuint32_t calculate_crc32c(uint32_t, const unsigned char *, unsigned int);\n' \
+    > "$WORK/shim/sys/gsb_crc32.h"
+cp "$SCRIPTDIR/../../../sys/sys/crc16.h" "$WORK/shim/sys/"
+cp "$SCRIPTDIR/../../../sys/sys/queue.h" "$WORK/shim/sys/"
+for h in fs.h ext2fs.h ext2_dinode.h ext2_dir.h ext2_csum.h ext2_sb.h; do
+	cp "$SCRIPTDIR/../../../sys/fs/ext2fs/$h" "$WORK/shim/fs/ext2fs/"
+done
+cc -O2 -std=gnu17 -Wall -Wextra -Wno-unused-result \
+    '-D__DECONST(type,ptr)=(type)(uintptr_t)(ptr)' \
+    -include stddef.h -include stdint.h \
+    -I "$WORK/shim" -I "$WORK/shim/fs/ext2fs" -I "$HDRDIR" \
+    -o "$BIN" "$SRC" ext2_growfs_test.c ext2_growfs_test_crc32c.c \
+    "$SCRIPTDIR/../../../sys/fs/ext2fs/ext2_csum.c" \
+    "$SCRIPTDIR/../../../sys/fs/ext2fs/ext2_sb.c" \
+    "$SCRIPTDIR/../../../sys/libkern/crc16.c" || exit 1
 fail=0
 mkimg() { # file size-mib [features]
 	truncate -s "$2" "$WORK/$1" || exit 1

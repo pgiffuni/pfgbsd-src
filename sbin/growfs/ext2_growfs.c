@@ -74,90 +74,6 @@ ext2_bitclear(unsigned char *bm, uint64_t bit)
 	bm[bit >> 3] &= (unsigned char)~(1u << (bit & 7));
 }
 
-/* crc32c: reflected Castagnoli, raw-update form (no final xor). */
-static uint32_t crc_tab[256];
-static int crc_tab_ready;
-static uint32_t
-ext2_crc32c(uint32_t crc, const void *data, size_t len)
-{
-	const unsigned char *p = data;
-
-	if (!crc_tab_ready) {
-		for (uint32_t i = 0; i < 256; i++) {
-			uint32_t c = i;
-			for (int k = 0; k < 8; k++)
-				c = (c & 1) ? (c >> 1) ^ 0x82F63B78u : (c >> 1);
-			crc_tab[i] = c;
-		}
-		crc_tab_ready = 1;
-	}
-	while (len--)
-		crc = crc_tab[(crc ^ *p++) & 0xff] ^ (crc >> 8);
-	return (crc);
-}
-
-/* crc16: reflected poly 0x8005, table form as in sys/libkern/crc16.c. */
-static uint16_t crc16_tab[256];
-static int crc16_tab_ready;
-static uint16_t
-ext2_crc16(uint16_t crc, const void *data, size_t len)
-{
-	const unsigned char *p = data;
-
-	if (!crc16_tab_ready) {
-		for (uint32_t i = 0; i < 256; i++) {
-			uint32_t c = i;
-			for (int k = 0; k < 8; k++)
-				c = (c & 1) ? (c >> 1) ^ 0xA001u : (c >> 1);
-			crc16_tab[i] = (uint16_t)c;
-		}
-		crc16_tab_ready = 1;
-	}
-	while (len--)
-		crc = (uint16_t)(((crc >> 8) & 0xff) ^
-		    crc16_tab[(crc ^ *p++) & 0xff]);
-	return (crc);
-}
-
-static uint32_t
-ext2_sbcsum(const unsigned char *sb1024)
-{
-	return (ext2_crc32c(~0u, sb1024, 1020));
-}
-
-static uint16_t
-ext2_gdcsummeta(uint32_t seed, uint32_t group,
-    const unsigned char gd32[32], uint16_t desc_size)
-{
-	unsigned char gle[4];
-	uint32_t c;
-	uint16_t zero = 0;
-
-	ext2_wr32(gle, 0, group);
-	c = ext2_crc32c(seed, gle, 4);
-	c = ext2_crc32c(c, gd32, 30);
-	c = ext2_crc32c(c, &zero, 2);
-	if (desc_size > 32) {
-		/* Not reachable in supported scope (desc_size==32);
-		 * kept for parity with kernel tail handling. */
-	}
-	return ((uint16_t)(c & 0xffff));
-}
-
-static uint16_t
-ext2_gdcsumlegacy(const unsigned char uuid[16], uint32_t group,
-    const unsigned char gd32[32])
-{
-	unsigned char gle[4];
-	uint16_t crc;
-
-	ext2_wr32(gle, 0, group);
-	crc = ext2_crc16(0xffff, uuid, 16);
-	crc = ext2_crc16(crc, gle, 4);
-	crc = ext2_crc16(crc, gd32, 30);
-	return (crc);
-}
-
 /* ------------------------------------------------------------------ */
 /* counted I/O                                                         */
 
@@ -201,14 +117,14 @@ ext2_hassb(const struct ext2_plan *plan, uint32_t cg)
 
 	if (cg == 0)
 		return (1);
-	if (compat & EXT2G_COMPAT_SPARSESUPER2) {
+	if (compat & EXT2F_COMPAT_SPARSESUPER2) {
 		uint32_t b0 = ext2_rd32(sb, offsetof(struct ext2_sb_disk,
 		    sb_backup_bgs) + 0);
 		uint32_t b1 = ext2_rd32(sb, offsetof(struct ext2_sb_disk,
 		    sb_backup_bgs) + 4);
 		return (cg == b0 || cg == b1);
 	}
-	if (cg <= 1 || !(rocompat & EXT2G_ROCOMPAT_SPARSESUPER))
+	if (cg <= 1 || !(rocompat & EXT2F_ROCOMPAT_SPARSESUPER))
 		return (1);
 	if (!(cg & 1))
 		return (0);
@@ -399,14 +315,18 @@ static uint16_t
 ext2_gdcsum(const struct ext2_plan *plan, uint32_t cg,
     const unsigned char gd32[32])
 {
+	struct ext2_gd gd;
+
+	memset(&gd, 0, sizeof(gd));
+	memcpy(&gd, gd32, E2FS_REV0_GD_SIZE);
 	if (plan->geom.has_metadata_csum)
-		return (ext2_gdcsummeta(plan->geom.csum_seed,
-		    cg, gd32,
+		return (le16toh(ext2_gd_csum_value(plan->geom.csum_seed,
+		    cg, &gd,
 		    ext2_rd16(&plan->sb_old, offsetof(struct ext2_sb_disk,
-		    sb_desc_size))));
+		    sb_desc_size)))));
 	if (plan->geom.has_gdt_csum)
-		return (ext2_gdcsumlegacy(plan->sb_old.sb_uuid,
-		    cg, gd32));
+		return (le16toh(ext2_gd_csum_legacy(plan->sb_old.sb_uuid,
+		    cg, &gd, E2FS_REV0_GD_SIZE)));
 	return (0);
 }
 
@@ -514,6 +434,29 @@ ext2growplanfree(struct ext2_plan *plan)
 	free(plan);
 }
 
+
+struct ext2_sb_adapter {
+	const struct ext2_io *io;
+};
+
+static int
+ext2_readsb(void *ctx, off_t loc, void **buf, int bytes)
+{
+	struct ext2_sb_adapter *ad = ctx;
+	ssize_t r;
+
+	*buf = malloc(bytes);
+	if (*buf == NULL)
+		return (ENOMEM);
+	r = ad->io->pread(ad->io->ctx, *buf, bytes, loc);
+	if (r != bytes) {
+		free(*buf);
+		*buf = NULL;
+		return (EIO);
+	}
+	return (0);
+}
+
 int
 ext2growplan(const struct ext2_io *io, uint64_t target_bytes,
     uint64_t device_bytes, uint32_t now, struct ext2_plan **out)
@@ -531,7 +474,7 @@ ext2growplan(const struct ext2_io *io, uint64_t target_bytes,
 
 	*out = NULL;
 	plan = calloc(1, sizeof(*plan));
-	sbb = malloc(EXT2G_SB_SIZE);
+	sbb = malloc(SBLOCKSIZE);
 	if (plan == NULL || sbb == NULL) {
 		free(plan); free(sbb);
 		return (ENOMEM);
@@ -540,23 +483,24 @@ ext2growplan(const struct ext2_io *io, uint64_t target_bytes,
 	plan->fail_after_writes = -1;
 	plan->now = now;
 
-	/* Load primary superblock. */
+	/* Load primary superblock via the shared reader. */
 	{
-		ssize_t r = io->pread(io->ctx, sbb, EXT2G_SB_SIZE,
-		    EXT2G_SB_OFFSET);
+		struct ext2_sb_adapter ad = { io };
+		struct ext2fs *sbp = NULL;
 
-		if (r != EXT2G_SB_SIZE) {
-			error = EIO;
+		error = ext2_sbget(&ad, &sbp, SBLOCKOFFSET, 0, NULL,
+		    ext2_readsb);
+		if (error != 0) {
+			error = EINVAL;
 			goto fail;
 		}
+		memcpy(sbb, sbp, SBLOCKSIZE);
+		free(sbp);
 	}
 	memcpy(&plan->sb_old, sbb, sizeof(plan->sb_old));
 	sb = &plan->sb_old;
 	g = &plan->geom;
 
-	if (ext2_rd16(sbb, offsetof(struct ext2_sb_disk, sb_magic)) != 0xEF53) {
-		error = EINVAL; goto fail;
-	}
 	if (ext2_rd32(sbb, offsetof(struct ext2_sb_disk, sb_rev_level)) != 1) {
 		error = EINVAL; goto fail;	/* rev1/dynamic only */
 	}
@@ -576,7 +520,7 @@ ext2growplan(const struct ext2_io *io, uint64_t target_bytes,
 	    bpg != ext2_rd32(sbb, offsetof(struct ext2_sb_disk,
 	    sb_frags_per_group))) { error = EINVAL; goto fail; }
 	isize = ext2_rd16(sbb, offsetof(struct ext2_sb_disk, sb_inode_size));
-	if (isize < EXT2G_INODE_SIZE_MIN || isize > bsize ||
+	if (isize < E2FS_REV0_INODE_SIZE || isize > bsize ||
 	    (isize & (isize - 1)) != 0) { error = EINVAL; goto fail; }
 	ipb = bsize / isize;
 	ipg = ext2_rd32(sbb, offsetof(struct ext2_sb_disk,
@@ -595,16 +539,16 @@ ext2growplan(const struct ext2_io *io, uint64_t target_bytes,
 	/* Feature gate. */
 	{
 		const uint32_t incompat_ok = 0x0002 /*FTYPE*/ |
-		    EXT2G_INCOMPAT_EXTENTS | EXT2G_INCOMPAT_FLEX_BG |
-		    EXT2G_INCOMPAT_CSUM_SEED;
-		const uint32_t rocompat_ok = EXT2G_ROCOMPAT_SPARSESUPER |
-		    EXT2G_ROCOMPAT_LARGEFILE | EXT2G_ROCOMPAT_HUGE_FILE |
-		    EXT2G_ROCOMPAT_GDT_CSUM | EXT2G_ROCOMPAT_DIR_NLINK |
-		    EXT2G_ROCOMPAT_EXTRA_ISIZE | EXT2G_ROCOMPAT_METADATA_CKSUM;
+		    EXT2F_INCOMPAT_EXTENTS | EXT2F_INCOMPAT_FLEX_BG |
+		    EXT2F_INCOMPAT_CSUM_SEED;
+		const uint32_t rocompat_ok = EXT2F_ROCOMPAT_SPARSESUPER |
+		    EXT2F_ROCOMPAT_LARGEFILE | EXT2F_ROCOMPAT_HUGE_FILE |
+		    EXT2F_ROCOMPAT_GDT_CSUM | EXT2F_ROCOMPAT_DIR_NLINK |
+		    EXT2F_ROCOMPAT_EXTRA_ISIZE | EXT2F_ROCOMPAT_METADATA_CKSUM;
 		const uint32_t compat_ok = 0x0001 /*PREALLOC*/ |
-		    0x0008 /*EXT_ATTR*/ | EXT2G_COMPAT_RESIZE |
+		    0x0008 /*EXT_ATTR*/ | EXT2F_COMPAT_RESIZE |
 		    0x0020 /*DIRHASHINDEX*/ | 0x0040 /*LAZY_BG*/ |
-		    EXT2G_COMPAT_SPARSESUPER2;
+		    EXT2F_COMPAT_SPARSESUPER2;
 
 		if ((incompat & ~incompat_ok) != 0) {
 			error = EINVAL;
@@ -618,14 +562,14 @@ ext2growplan(const struct ext2_io *io, uint64_t target_bytes,
 			error = EINVAL;
 			goto fail;
 		}
-		if ((rocompat & EXT2G_ROCOMPAT_GDT_CSUM) &&
-		    (rocompat & EXT2G_ROCOMPAT_METADATA_CKSUM)) {
+		if ((rocompat & EXT2F_ROCOMPAT_GDT_CSUM) &&
+		    (rocompat & EXT2F_ROCOMPAT_METADATA_CKSUM)) {
 			error = EINVAL; goto fail;
 		}
 		/* sparse_super + sparse_super2 together are normal:
 		 * the predicate gives sparse_super2 precedence. */
 		if (ext2_rd16(sbb, offsetof(struct ext2_sb_disk, sb_state)) &
-		    EXT2G_SB_ERRORS) {
+		    E2FS_ERRORS) {
 			error = EINVAL;
 			goto fail;
 		}
@@ -643,24 +587,17 @@ ext2growplan(const struct ext2_io *io, uint64_t target_bytes,
 	{
 		uint16_t ds = ext2_rd16(sbb, offsetof(struct ext2_sb_disk,
 		    sb_desc_size));
-		if (ds != 0 && ds != EXT2G_DESC_SIZE) {
+		if (ds != 0 && ds != E2FS_REV0_GD_SIZE) {
 			error = EINVAL;
 			goto fail;
 		}
 	}
-	if (ext2_rd32(sbb, offsetof(struct ext2_sb_disk,
-	    sb_feature_incompat)) & EXT2G_INCOMPAT_CSUM_SEED)
-		g->csum_seed = ext2_rd32(sbb, offsetof(struct ext2_sb_disk,
-		    sb_checksum_seed));
-	else if (rocompat & EXT2G_ROCOMPAT_METADATA_CKSUM)
-		g->csum_seed = ext2_crc32c(~0u, sb->sb_uuid, 16);
-	else
-		g->csum_seed = 0;
+	g->csum_seed = ext2_csum_seed((const struct ext2fs *)sbb);
 	g->has_metadata_csum = (rocompat &
-	    EXT2G_ROCOMPAT_METADATA_CKSUM) != 0;
-	g->has_gdt_csum = (rocompat & EXT2G_ROCOMPAT_GDT_CSUM) != 0;
-	g->has_flex_bg = (incompat & EXT2G_INCOMPAT_FLEX_BG) != 0;
-	g->has_sparse_super2 = (compat & EXT2G_COMPAT_SPARSESUPER2) != 0;
+	    EXT2F_ROCOMPAT_METADATA_CKSUM) != 0;
+	g->has_gdt_csum = (rocompat & EXT2F_ROCOMPAT_GDT_CSUM) != 0;
+	g->has_flex_bg = (incompat & EXT2F_INCOMPAT_FLEX_BG) != 0;
+	g->has_sparse_super2 = (compat & EXT2F_COMPAT_SPARSESUPER2) != 0;
 	g->bsize = bsize;
 	g->first_dblock = fd;
 	g->bpg = bpg;
@@ -668,7 +605,7 @@ ext2growplan(const struct ext2_io *io, uint64_t target_bytes,
 	g->ipb = ipb;
 	g->itpg = itpg;
 	g->isize = isize;
-	g->descpb = bsize / EXT2G_DESC_SIZE;
+	g->descpb = bsize / E2FS_REV0_GD_SIZE;
 	g->compat = compat;
 	g->incompat = incompat;
 	g->rocompat = rocompat;
@@ -704,13 +641,11 @@ ext2growplan(const struct ext2_io *io, uint64_t target_bytes,
 		    sb_free_blocks_count_lo)) > bcount_old) {
 			error = EINVAL; goto fail;
 		}
-		if (g->has_metadata_csum) {
-			if (sbb[offsetof(struct ext2_sb_disk,
-			    sb_checksum_type)] != 1 ||
-			    ext2_sbcsum(sbb) != ext2_rd32(sbb,
-			    offsetof(struct ext2_sb_disk, sb_checksum))) {
-				error = EIO; goto fail;
-			}
+		if (g->has_metadata_csum &&
+		    (!ext2_sb_csum_fits((const struct ext2fs *)sbb) ||
+		    ext2_sb_csum_check((const struct ext2fs *)sbb) != 0)) {
+			error = EIO;
+			goto fail;
 		}
 	}
 	if ((uint64_t)gcount_old > 0xffffffffull - g->descpb) {
@@ -762,7 +697,7 @@ ext2growplan(const struct ext2_io *io, uint64_t target_bytes,
 			for (uint32_t j = 0; j < g->descpb; j++) {
 				uint32_t idx = i * g->descpb + j;
 				const unsigned char *d =
-				    blk + j * EXT2G_DESC_SIZE;
+				    blk + j * E2FS_REV0_GD_SIZE;
 				struct ext2_gdinfo *gd;
 				if (idx >= gcount_old)
 					break;
@@ -828,7 +763,7 @@ ext2growplan(const struct ext2_io *io, uint64_t target_bytes,
 	/* Resize inode (7): its indirect blocks live in the reserved
 	 * GDT area and are consumed as the descriptor table grows;
 	 * the mapping must be maintained. */
-	if (compat & EXT2G_COMPAT_RESIZE) {
+	if (compat & EXT2F_COMPAT_RESIZE) {
 		uint32_t ino_off = (uint32_t)(6ull * isize);
 		uint64_t slot_blk = plan->gds[0].i_table + ino_off / bsize;
 		unsigned char ibuf[256];
@@ -969,7 +904,7 @@ ext2growplan(const struct ext2_io *io, uint64_t target_bytes,
 		gd->b_bitmap = bb;
 		gd->i_bitmap = ib;
 		gd->i_table = it;
-		gd->flags = EXT2G_BG_INODE_ZEROED;
+		gd->flags = EXT2_BG_INODE_ZEROED;
 		gd->itable_unused = g->has_metadata_csum ?
 		    (uint16_t)ipg : 0;
 		gd->nifree = ipg;
@@ -1208,7 +1143,7 @@ ext2_writegdt(struct ext2_plan *plan, uint64_t start_blk)
 			plan->gds[idx].gd_csum = (uint16_t)ext2_gdcsum(
 			    plan, idx, d32);
 			ext2_gdserialize(plan, idx, d32);
-			memcpy(blk + j * EXT2G_DESC_SIZE, d32, EXT2G_DESC_SIZE);
+			memcpy(blk + j * E2FS_REV0_GD_SIZE, d32, E2FS_REV0_GD_SIZE);
 		}
 		error = ext2_wtblk(plan, start_blk + i, blk);
 		if (error)
@@ -1243,45 +1178,16 @@ ext2_writesb(struct ext2_plan *plan, unsigned char img[1024],
 		ext2_wr16(img, offsetof(struct ext2_sb_disk, sb_state), 0);
 	} else {
 		ext2_wr16(img, offsetof(struct ext2_sb_disk, sb_state),
-		    EXT2G_SB_CLEAN);
+		    E2FS_ISCLEAN);
 	}
 	ext2_wr32(img, offsetof(struct ext2_sb_disk, sb_wtime),
 	    plan->now != 0 ? plan->now : (uint32_t)time(NULL));
 	if (g->has_metadata_csum)
-		ext2_wr32(img, offsetof(struct ext2_sb_disk, sb_checksum),
-		    ext2_sbcsum(img));
+		ext2_sb_csum_update((struct ext2fs *)img);
 	(void)sb;
 	return (0);
 }
 
-static uint32_t
-ext2_eicsum(uint32_t seed, uint32_t ino, uint32_t gen,
-    const unsigned char *slot, uint32_t isize)
-{
-	unsigned char tmp[4];
-	uint32_t crc;
-	uint16_t zero = 0;
-	size_t off;
-
-	ext2_wr32(tmp, 0, ino);
-	crc = ext2_crc32c(seed, tmp, 4);
-	ext2_wr32(tmp, 0, gen);
-	crc = ext2_crc32c(crc, tmp, 4);
-	crc = ext2_crc32c(crc, slot, 124);	/* offsetof(chksum_lo) */
-	crc = ext2_crc32c(crc, &zero, 2);
-	off = 126;
-	crc = ext2_crc32c(crc, slot + off, 128 - off);
-	if (isize > 128) {
-		off = 130;	/* offsetof(chksum_hi) */
-		crc = ext2_crc32c(crc, slot + 128, off - 128);
-		if (ext2_rd16(slot, 128) >= 4) {	/* extra_isize */
-			crc = ext2_crc32c(crc, &zero, 2);
-			off += 2;
-		}
-		crc = ext2_crc32c(crc, slot + off, isize - off);
-	}
-	return (crc);
-}
 
 /* Maintain the resize inode (7) indirect mapping: its blocks live
  * in the reserved GDT area and are consumed as the descriptor table
@@ -1356,8 +1262,8 @@ ext2_updresizeino(struct ext2_plan *plan, unsigned char *buf)
 			ext2_wr32(slot, 28, (uint32_t)(nb * (g->bsize / 512)));
 		}
 		if (g->has_metadata_csum) {
-			v = ext2_eicsum(g->csum_seed, 7, gen, slot,
-			    g->isize);
+			v = ext2_ei_csum_value(g->csum_seed, 7, gen,
+			    (const struct ext2fs_dinode *)slot, g->isize);
 			ext2_wr16(slot, 124, (uint16_t)(v & 0xffff));
 			if (g->isize > 128 && ext2_rd16(slot, 128) >= 4)
 				ext2_wr16(slot, 130, (uint16_t)(v >> 16));
@@ -1414,7 +1320,9 @@ ext2growexecute(struct ext2_plan *plan)
 
 		if (g->has_metadata_csum) {
 			uint32_t len = bw->is_inode ? g->ipg / 8 : g->bpg / 8;
-			uint32_t c = ext2_crc32c(g->csum_seed, bw->data, len);
+			uint32_t c =
+			    ext2_bitmap_csum_value(g->csum_seed,
+			    bw->data, len);
 			if (bw->is_inode)
 				gd->ib_csum = (uint16_t)(c & 0xffff);
 			else
@@ -1477,8 +1385,8 @@ ext2growexecute(struct ext2_plan *plan)
 			continue;
 		ext2_writesb(plan, img, bg, 1);
 		off = ext2_groupstart(plan, bg) * g->bsize +
-		    (g->bsize == 1024 ? 0 : EXT2G_SB_OFFSET);
-		error = ext2_writecnt(plan, off, img, EXT2G_SB_SIZE);
+		    (g->bsize == 1024 ? 0 : SBLOCKOFFSET);
+		error = ext2_writecnt(plan, off, img, SBLOCKSIZE);
 		if (error)
 			goto out;
 	}
@@ -1504,7 +1412,7 @@ ext2growcommit(struct ext2_plan *plan)
 	if (error)
 		return (error);
 	ext2_writesb(plan, img, 0, 0);
-	error = ext2_writecnt(plan, EXT2G_SB_OFFSET, img, EXT2G_SB_SIZE);
+	error = ext2_writecnt(plan, SBLOCKOFFSET, img, SBLOCKSIZE);
 	if (error)
 		return (error);
 	if (plan->fail_sync)

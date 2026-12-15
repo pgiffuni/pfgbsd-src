@@ -21,35 +21,38 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#define	EXT2G_SB_SIZE	1024	/* on-disk superblock size */
-#define	EXT2G_SB_OFFSET	1024	/* superblock byte offset */
-#define	EXT2G_DESC_SIZE	32	/* non-64bit descriptor size (scope) */
-#define	EXT2G_INODE_SIZE_MIN	128
+#include <fs/ext2fs/ext2_csum.h>
+#include <fs/ext2fs/ext2_dinode.h>
+#include <fs/ext2fs/ext2_sb.h>
+#include <fs/ext2fs/ext2fs.h>
+#include <fs/ext2fs/fs.h>
 
-/* Feature bits (mirror sys/fs/ext2fs/ext2fs.h). */
-#define	EXT2G_COMPAT_RESIZE	0x0010u
-#define	EXT2G_COMPAT_SPARSESUPER2	0x0200u
-#define	EXT2G_COMPAT_HASJOURNAL	0x0004u
-#define	EXT2G_ROCOMPAT_SPARSESUPER	0x0001u
-#define	EXT2G_ROCOMPAT_LARGEFILE	0x0002u
-#define	EXT2G_ROCOMPAT_HUGE_FILE	0x0008u
-#define	EXT2G_ROCOMPAT_GDT_CSUM	0x0010u
-#define	EXT2G_ROCOMPAT_DIR_NLINK	0x0020u
-#define	EXT2G_ROCOMPAT_EXTRA_ISIZE	0x0040u
-#define	EXT2G_ROCOMPAT_METADATA_CKSUM 0x0400u
-#define	EXT2G_INCOMPAT_RECOVER	0x0004u
-#define	EXT2G_INCOMPAT_META_BG	0x0010u
-#define	EXT2G_INCOMPAT_EXTENTS	0x0040u
-#define	EXT2G_INCOMPAT_64BIT	0x0080u
-#define	EXT2G_INCOMPAT_FLEX_BG	0x0200u
-#define	EXT2G_INCOMPAT_CSUM_SEED	0x2000u
-
-#define	EXT2G_BG_INODE_UNINIT	0x0001u
-#define	EXT2G_BG_BLOCK_UNINIT	0x0002u
-#define	EXT2G_BG_INODE_ZEROED	0x0004u
-
-#define	EXT2G_SB_CLEAN		0x0001u
-#define	EXT2G_SB_ERRORS		0x0002u
+/*
+ * Feature bits and on-disk constants are defined canonically in
+ * the <fs/ext2fs/*.h> headers, shared with the kernel and
+ * libext2fs; this header must not redefine them.  The kernel
+ * EXT2_HAS_*_FEATURE() macros take an m_ext2fs, which userland
+ * does not have, so the backend stores the raw feature words in
+ * struct ext2_geom and tests the canonical bits directly.
+ * These guards catch drift in values the supported scope
+ * depends on.
+ */
+_Static_assert(EXT2F_COMPAT_RESIZE == 0x0010, "EXT2F_COMPAT_RESIZE");
+_Static_assert(EXT2F_COMPAT_SPARSESUPER2 == 0x0200,
+    "EXT2F_COMPAT_SPARSESUPER2");
+_Static_assert(EXT2F_ROCOMPAT_GDT_CSUM == 0x0010,
+    "EXT2F_ROCOMPAT_GDT_CSUM");
+_Static_assert(EXT2F_ROCOMPAT_METADATA_CKSUM == 0x0400,
+    "EXT2F_ROCOMPAT_METADATA_CKSUM");
+_Static_assert(EXT2F_INCOMPAT_META_BG == 0x0010,
+    "EXT2F_INCOMPAT_META_BG");
+_Static_assert(EXT2F_INCOMPAT_64BIT == 0x0080, "EXT2F_INCOMPAT_64BIT");
+_Static_assert(EXT2F_INCOMPAT_FLEX_BG == 0x0200,
+    "EXT2F_INCOMPAT_FLEX_BG");
+_Static_assert(EXT2F_INCOMPAT_CSUM_SEED == 0x2000,
+    "EXT2F_INCOMPAT_CSUM_SEED");
+_Static_assert(E2FS_REV0_GD_SIZE == 32, "E2FS_REV0_GD_SIZE");
+_Static_assert(SBLOCKSIZE == 1024, "SBLOCKSIZE");
 
 /* On-disk superblock (first 1024 bytes), kernel field order. */
 struct ext2_sb_disk {
