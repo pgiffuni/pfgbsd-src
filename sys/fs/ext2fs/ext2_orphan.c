@@ -422,6 +422,20 @@ ext2_orphan_release(struct inode *ip)
 		 * still allocated, mode intact, release aborted.
 		 * A genuinely dead device fails the steps below
 		 * instead, so this tolerance cannot mask it.
+		 *
+		 * Scoping: the tolerance applies only to this
+		 * truncate step, never to the device-vnode steps
+		 * below (both ext2_update calls, chain unlink and
+		 * ext2_vfree all still return their errors,
+		 * ENXIO included, aborting the release with the
+		 * number still allocated).  ENXIO here has one
+		 * realistic source -- a dead file bufobj, i.e.
+		 * reclaim after vgonel -- because with a live
+		 * vnode a truncate bread failure is a device
+		 * error, surfaced as EIO, which still aborts.
+		 * (BO_DEAD would say the same thing but is
+		 * documented as maintained only with INVARIANTS,
+		 * so it must not gate this.)
 		 */
 		printf("ext2fs: %s: inode %ju: cannot free blocks "
 		    "at release (ENXIO, buffers gone); blocks "

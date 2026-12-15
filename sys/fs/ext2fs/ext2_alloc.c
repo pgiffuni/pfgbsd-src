@@ -823,7 +823,7 @@ ext2_valloc(struct vnode *pvp, int mode, struct ucred *cred, struct vnode **vpp)
 		goto noinodes;
 
 	td = curthread;
-	EXT2_DEBUG_CREATE("valloc: parent ino=%ju mode=0%o, allocated ino=%ju", 
+	EXT2_DEBUG_CREATE("valloc: parent ino=%ju mode=0%o, allocated ino=%ju",
 	    (uintmax_t)pip->i_number, mode, (uintmax_t)ino);
 	/*
 	 * ext2_hashalloc's allocator drops EXT2_LOCK on success (see
