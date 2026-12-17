@@ -596,18 +596,7 @@ SYSCTL_PROC(_vfs_ext2fs, OID_AUTO, alloc_max_run, CTLTYPE_INT | CTLFLAG_RW,
     "Upper bound on the length of a contiguous allocation run; the "
     "superblock preallocation size is the target for sequential data");
 
-/*
- * Debug flag for ext2fs create/inode allocation tracing.
- */
-static int ext2_debug_create = 0;
-SYSCTL_INT(_vfs_ext2fs, OID_AUTO, debug_create, CTLFLAG_RW, &ext2_debug_create, 0,
-    "Enable debug tracing for create/inode allocation");
 
-#define EXT2_DEBUG_CREATE(fmt, ...) \
-    do { \
-        if (ext2_debug_create) \
-            printf("ext2fs: " fmt "\n", ##__VA_ARGS__); \
-    } while (0)
 
 int
 ext2_reallocblks(struct vop_reallocblks_args *ap)
@@ -823,8 +812,6 @@ ext2_valloc(struct vnode *pvp, int mode, struct ucred *cred, struct vnode **vpp)
 		goto noinodes;
 
 	td = curthread;
-	EXT2_DEBUG_CREATE("valloc: parent ino=%ju mode=0%o, allocated ino=%ju",
-	    (uintmax_t)pip->i_number, mode, (uintmax_t)ino);
 	/*
 	 * ext2_hashalloc's allocator drops EXT2_LOCK on success (see
 	 * the contract at ext2_hashalloc), so there is no lock to
@@ -832,24 +819,17 @@ ext2_valloc(struct vnode *pvp, int mode, struct ucred *cred, struct vnode **vpp)
 	 * noinodes still holds it and unlocks there.
 	 */
 	error = vfs_hash_get(ump->um_mountp, ino, LK_EXCLUSIVE, td, vpp, NULL, NULL);
-	if (error) {
-		EXT2_DEBUG_CREATE("valloc: vfs_hash_get error=%d", error);
+	if (error)
 		return (error);
-	}
 	if (*vpp != NULL) {
 		struct vnode *vp = *vpp;
 		if (vp->v_type == VNON || VN_IS_DOOMED(vp)) {
-			EXT2_DEBUG_CREATE("valloc: hash hit ino=%ju v_type=%d doomed=%d -> ESTALE",
-			    (uintmax_t)ino, vp->v_type, (int)VN_IS_DOOMED(vp));
 			vput(vp);
 			*vpp = NULL;
 			return (ESTALE);
 		}
-		EXT2_DEBUG_CREATE("valloc: hash hit ino=%ju v_type=%d -> reuse",
-		    (uintmax_t)ino, vp->v_type);
 		return (0);
 	}
-	EXT2_DEBUG_CREATE("valloc: hash miss ino=%ju, creating new vnode", (uintmax_t)ino);
 
 	ip = malloc(sizeof(struct inode), M_EXT2NODE, M_WAITOK | M_ZERO);
 

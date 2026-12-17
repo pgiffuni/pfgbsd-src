@@ -18,7 +18,8 @@
 # inconsistency (they disagree).
 #
 # Classification tags are hypotheses to be confirmed against runtime
-# evidence (debug_create/debug_htree traces, release-stage errors):
+# evidence (release-stage errors, fault injection, or a kernel built
+# with the tracing enabled):
 #
 #   H1/H2  bitmap allocated, mode 0, no directory reference:
 #          allocated inode number survived its lifecycle -- either

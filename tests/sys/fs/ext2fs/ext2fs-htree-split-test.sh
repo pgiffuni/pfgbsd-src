@@ -47,20 +47,14 @@ if [ ! -b /dev/loop0 ]; then
 	exit 1
 fi
 
-# Optional diagnostics: count splits via dmesg when the temporary
-# debug sysctl is present.  The test must pass with it absent (the
-# instrumentation is removed once the fix is validated), so this is
-# advisory only.
+# Advisory diagnostics: count split markers via dmesg when the
+# kernel still carries any such message; the test must pass with
+# them absent.  The temporary debug sysctl is gone (D62042), so
+# this stays purely dmesg-based and advisory.
 split_start_count() {
 	dmesg 2>/dev/null | grep -c "split_dirblock: START" || true
 }
-DEBUG_HTREE=0
-if sysctl -n vfs.ext2fs.debug_htree >/dev/null 2>&1; then
-	DEBUG_HTREE=1
-	old_splits=$(sysctl -n vfs.ext2fs.debug_htree 2>/dev/null || echo 0)
-	sysctl vfs.ext2fs.debug_htree=1 >/dev/null 2>&1 || DEBUG_HTREE=0
-	before_splits=$(split_start_count)
-fi
+before_splits=$(split_start_count)
 
 rm -f "$IMG"
 truncate -s 1G "$IMG" || exit 1
@@ -110,11 +104,10 @@ done
 [ "$missing" = 0 ] && ok "d1: sampled lookups resolve" ||
     bad "d1: $missing sampled names missing"
 
-if [ "$DEBUG_HTREE" = 1 ]; then
-	after_splits=$(split_start_count)
-	sysctl vfs.ext2fs.debug_htree="$old_splits" >/dev/null 2>&1 || true
-	splits=$((after_splits - before_splits))
-	printf 'INFO  htree splits observed via debug trace: %s\n' "$splits"
+after_splits=$(split_start_count)
+splits=$((after_splits - before_splits))
+if [ "$splits" -gt 0 ]; then
+	printf 'INFO  htree splits observed via dmesg: %s\n' "$splits"
 	# Two directories forced through conversion plus repeated leaf
 	# splits must split far more than once; each split takes one of
 	# the two new-entry branches.

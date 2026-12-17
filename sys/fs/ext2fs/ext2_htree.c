@@ -66,23 +66,10 @@ SDT_PROBE_DEFINE2(ext2fs, , trace, htree, "int", "char*");
  * The vfs.ext2fs sysctl node is defined once, in ext2_alloc.c.
  * A second SYSCTL_NODE here would create a distinct, duplicate
  * node object; sysctl_register_oid() drops all but the first
- * node of a given name, orphaning this file's children (such as
- * debug_htree below) on the unregistered duplicate.
+ * node of a given name, orphaning this file's children on the
+ * unregistered duplicate.
  */
 SYSCTL_DECL(_vfs_ext2fs);
-
-/*
- * Debug flag for HTree operations.
- */
-static int ext2_debug_htree = 0;
-SYSCTL_INT(_vfs_ext2fs, OID_AUTO, debug_htree, CTLFLAG_RW, &ext2_debug_htree, 0,
-    "Enable HTree debug tracing");
-
-#define EXT2_HTREE_DEBUG(fmt, ...) \
-    do { \
-        if (ext2_debug_htree) \
-            printf("ext2fs htree: " fmt "\n", ##__VA_ARGS__); \
-    } while (0)
 
 static void	ext2_append_entry(char *block, uint32_t blksize,
 		    struct ext2fs_direct_2 *last_entry,
@@ -592,8 +579,6 @@ ext2_htree_split_dirblock(struct inode *ip, char *block1, char *block2,
 	ext2_htree_hash(entry->e2d_name, entry->e2d_namlen, hash_seed,
 	    hash_version, &new_entry_hash, NULL);
 
-	EXT2_HTREE_DEBUG("split_dirblock: START ino=%ju blksize=%u csum_size=%d entry_name=%.*s entry_hash=%u",
-	    (uintmax_t)ip->i_number, blksize, csum_size, entry->e2d_namlen, entry->e2d_name, new_entry_hash);
 
 	/*
 	 * Allocate temporary storage for sort descriptors to avoid overlap
@@ -616,44 +601,22 @@ ext2_htree_split_dirblock(struct inode *ip, char *block1, char *block2,
 			    reclen < EXT2_DIR_REC_LEN(0) ||
 			    (reclen & EXT2_DIR_ROUND) != 0 ||
 			    (char *)ep + reclen > block1 + blksize - csum_size) {
-				EXT2_HTREE_DEBUG("split_dirblock: EINVAL invalid reclen off=%u ep=%p reclen=%u blksize=%u csum_size=%d",
-				    (unsigned)((char *)ep - block1), ep, reclen, blksize, csum_size);
 				error = EINVAL;
 				goto fail;
 			}
-			EXT2_HTREE_DEBUG("split_dirblock: scan off=%u ino=%u reclen=%u namlen=%u type=%u",
-			    (unsigned)((char *)ep - block1), le32toh(ep->e2d_ino),
-			    reclen, ep->e2d_namlen, ep->e2d_type);
 			if (le32toh(ep->e2d_ino) != 0) {
 				namlen = ep->e2d_namlen;
 				if (namlen == 0 || namlen > EXT2FS_MAXNAMLEN) {
-					int j;
-
-					EXT2_HTREE_DEBUG("split_dirblock: EINVAL invalid namlen=%u ino=%u off=%u reclen=%u type=%u",
-					    namlen, le32toh(ep->e2d_ino),
-					    (unsigned)((char *)ep - block1), reclen, ep->e2d_type);
-					if (ext2_debug_htree) {
-						printf("ext2fs htree: split_dirblock: raw16 off=%u:",
-						    (unsigned)((char *)ep - block1));
-						for (j = 0; j < 16; j++)
-							printf(" %02x", (unsigned char)
-							    ((char *)ep)[j]);
-						printf("\n");
-					}
 					error = EINVAL;
 					goto fail;
 				}
 				minlen = EXT2_DIR_REC_LEN(namlen);
 				if (minlen > reclen ||
 				    (char *)ep + minlen > block1 + blksize - csum_size) {
-					EXT2_HTREE_DEBUG("split_dirblock: EINVAL minlen > reclen minlen=%u reclen=%u",
-					    minlen, reclen);
 					error = EINVAL;
 					goto fail;
 				}
 				if (sort_info <= sort_base) {
-					EXT2_HTREE_DEBUG("split_dirblock: EINVAL sort buffer overflow entry_cnt=%d",
-					    entry_cnt);
 					error = EINVAL;
 					goto fail;
 				}
@@ -669,7 +632,6 @@ ext2_htree_split_dirblock(struct inode *ip, char *block1, char *block2,
 	}
 
 	if (entry_cnt < 2) {
-		EXT2_HTREE_DEBUG("split_dirblock: EINVAL entry_cnt < 2 (entry_cnt=%d)", entry_cnt);
 		error = EINVAL;
 		goto fail;
 	}
@@ -685,7 +647,6 @@ ext2_htree_split_dirblock(struct inode *ip, char *block1, char *block2,
 		uint16_t esz = le16toh(sort_info[i].h_size);
 
 		if (esz == 0) {
-			EXT2_HTREE_DEBUG("split_dirblock: EINVAL zero entry size at i=%d", i);
 			error = EINVAL;
 			goto fail;
 		}
@@ -699,8 +660,6 @@ ext2_htree_split_dirblock(struct inode *ip, char *block1, char *block2,
 	 * to block 2. split_hash is the first hash in block 2.
 	 */
 	if (i < 0 || i >= entry_cnt - 1) {
-		EXT2_HTREE_DEBUG("split_dirblock: EINVAL invalid split position i=%d entry_cnt=%d",
-		    i, entry_cnt);
 		error = EINVAL;
 		goto fail;
 	}
@@ -752,8 +711,6 @@ ext2_htree_split_dirblock(struct inode *ip, char *block1, char *block2,
 		    reclen < EXT2_DIR_REC_LEN(0) ||
 		    (reclen & EXT2_DIR_ROUND) != 0 ||
 		    offset + reclen > blksize - csum_size) {
-			EXT2_HTREE_DEBUG("split_dirblock: EINVAL compaction invalid reclen offset=%u reclen=%u blksize=%u csum_size=%d",
-			    offset, reclen, blksize, csum_size);
 			error = EINVAL;
 			goto fail;
 		}
@@ -765,8 +722,6 @@ ext2_htree_split_dirblock(struct inode *ip, char *block1, char *block2,
 			if (namlen == 0 || namlen > EXT2FS_MAXNAMLEN ||
 			    minlen > reclen ||
 			    (char *)last + minlen > block1 + blksize - csum_size) {
-				EXT2_HTREE_DEBUG("split_dirblock: EINVAL compaction namlen=%u minlen=%u reclen=%u last_overflow=%d",
-				    namlen, minlen, reclen, (char *)last + minlen > block1 + blksize - csum_size);
 				error = EINVAL;
 				goto fail;
 			}
@@ -778,13 +733,10 @@ ext2_htree_split_dirblock(struct inode *ip, char *block1, char *block2,
 		}
 	}
 	if ((char *)last >= block1 + blksize - csum_size) {
-		EXT2_HTREE_DEBUG("split_dirblock: EINVAL compaction last overflow last=%p limit=%p",
-		    last, block1 + blksize - csum_size);
 		error = EINVAL;
 		goto fail;
 	}
 	if (last_entry == NULL) {
-		EXT2_HTREE_DEBUG("split_dirblock: EINVAL compaction no retained entry");
 		error = EINVAL;
 		goto fail;
 	}
@@ -960,8 +912,6 @@ ext2_htree_add_entry(struct vnode *dvp, struct ext2fs_direct_2 *entry,
 	fs = m_fs->e2fs;
 	blksize = m_fs->e2fs_bsize;
 
-	EXT2_HTREE_DEBUG("add_entry: START parent ino=%ju child ino=%u name=%.*s",
-	    (uintmax_t)ip->i_number, le32toh(entry->e2d_ino), entry->e2d_namlen, entry->e2d_name);
 
 	if (ip->i_count != 0)
 		return ext2_add_entry(dvp, entry);
@@ -971,14 +921,11 @@ ext2_htree_add_entry(struct vnode *dvp, struct ext2fs_direct_2 *entry,
 	error = ext2_htree_find_leaf(ip, entry->e2d_name, entry->e2d_namlen,
 	    &dirhash, &hash_version, &info);
 	if (error) {
-		EXT2_HTREE_DEBUG("add_entry: find_leaf error=%d", error);
 		return (error);
 	}
 
 	entries = info.h_levels[info.h_levels_num - 1].h_entries;
 	ent_num = ext2_htree_get_count(entries);
-	EXT2_HTREE_DEBUG("add_entry: leaf ent_num=%u limit=%u levels=%d",
-	    ent_num, ext2_htree_get_limit(entries), info.h_levels_num);
 	if (ent_num == ext2_htree_get_limit(entries)) {
 		/* Split the index node. */
 		root_entires = info.h_levels[0].h_entries;
@@ -1082,12 +1029,9 @@ ext2_htree_add_entry(struct vnode *dvp, struct ext2fs_direct_2 *entry,
 	/* Split target directory block */
 	newdirblock = malloc(blksize, M_TEMP, M_WAITOK | M_ZERO);
 	ext2_get_hash_seed(fs, hash_seed);
-	EXT2_HTREE_DEBUG("add_entry: calling split_dirblock leaf_blknum=%u blksize=%u",
-	    blknum, blksize);
 	error = ext2_htree_split_dirblock(ip, (char *)bp->b_data, newdirblock, blksize,
 	    hash_seed, hash_version, &split_hash, entry);
 	if (error) {
-		EXT2_HTREE_DEBUG("add_entry: split_dirblock error=%d", error);
 		goto finish;
 	}
 	cursize = roundup(ip->i_size, blksize);
