@@ -59,6 +59,25 @@
 #include <fs/ext2fs/ext2_extattr.h>
 
 /*
+ * SDT probes for inode reclaim and truncate failure, fired at
+ * state transitions with stable args.  Observational only; no
+ * code path depends on them.
+ *
+ *  reclaim:        ino, flags; fired when the in-core inode is
+ *                  about to be discarded.  This is the vnode
+ *                  reclamation transition, distinct from freeing
+ *                  the inode number (orphan-release, in
+ *                  ext2_orphan.c): an inode number can be freed
+ *                  while the vnode is retained, or the vnode
+ *                  reclaimed without a clean number release, so
+ *                  the two must not be inferred from each other.
+ *  truncate-failed: ino, error; fired when a truncate returns an
+ *                  error, for stage diagnosis.
+ */
+SDT_PROBE_DEFINE2(ext2fs, , inode, reclaim, "ino_t", "uint32_t");
+SDT_PROBE_DEFINE2(ext2fs, , inode, truncate-failed, "ino_t", "int");
+
+/*
  * Update the access, modified, and inode change times as specified by the
  * IN_ACCESS, IN_UPDATE, and IN_CHANGE flags respectively.  Write the inode
  * to disk if the IN_MODIFIED flag is set (it may be set initially, or by
@@ -593,6 +612,9 @@ ext2_truncate(struct vnode *vp, off_t length, int flags, struct ucred *cred,
 		error = ext2_ind_truncate(vp, length, flags, cred, td);
 	cluster_init_vn(&ip->i_clusterw);
 
+	if (error)
+		SDT_PROBE2(ext2fs, , inode, truncate-failed, ip->i_number,
+		    error);
 	return (error);
 }
 
@@ -682,6 +704,8 @@ ext2_reclaim(struct vop_reclaim_args *ap)
 	int error;
 
 	ip = VTOI(vp);
+	SDT_PROBE2(ext2fs, , inode, reclaim, ip->i_number,
+	    (uint32_t)ip->i_flag);
 	/*
 	 * Last-chance recovery for a zero-link inode whose orphan
 	 * release never completed (IN_ORPHAN_RELEASED clear):
