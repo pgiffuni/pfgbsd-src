@@ -639,14 +639,9 @@ ext2_inactive(struct vop_inactive_args *ap)
 			error = ext2_orphan_release(ip);
 			if (error != 0)
 				printf("ext2fs: %s: could not release inode "
-				    "%ju (%d); retaining vnode for retry "
-				    "[H1DBG usecount=%d holdcnt=%d mode=%o "
-				    "nlink=%d flags=%x dtime=%u vtype=%d]\n",
+				    "%ju (%d); retaining vnode for retry\n",
 				    ip->i_e2fs->e2fs_fsmnt,
-				    (uintmax_t)ip->i_number, error,
-				    vp->v_usecount, vp->v_holdcnt, ip->i_mode,
-				    (int)ip->i_nlink, ip->i_flag, ip->i_dtime,
-				    vp->v_type);
+				    (uintmax_t)ip->i_number, error);
 		}
 		goto out;
 	}
