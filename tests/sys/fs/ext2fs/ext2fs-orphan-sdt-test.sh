@@ -6,8 +6,8 @@
 #
 # Requires a kernel built with the ext2fs SDT provider, DTrace,
 # and a free mountpoint.  The image is mounted read-write, a
-# workload forces orphan creation/unlink while open (orphan-add,
-# orphan-release) plus reclaim, and the script prints per-probe
+# workload forces orphan creation/unlink while open (orphan_add,
+# orphan_release) plus reclaim, and the script prints per-probe
 # counts.  Exit 77 if the image cannot be mounted (skipped).
 #
 set -eu
@@ -40,35 +40,48 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 dtrace -qn '
-ext2fs*:::orphan-add             { @add = count(); }
-ext2fs*:::orphan-release         { @rel = count(); }
-ext2fs*:::orphan-release-failed  { @relfail = count(); }
-ext2fs*:::inode-alloc            { @ia = count(); }
-ext2fs*:::inode-free             { @ifree = count(); }
-ext2fs*:::reclaim                { @rc = count(); }
-ext2fs*:::truncate-failed        { @tf = count(); }
-END {
-	printf("orphan-add:             %d\n", @add);
-	printf("orphan-release:         %d\n", @rel);
-	printf("orphan-release-failed:  %d\n", @relfail);
-	printf("inode-alloc:            %d\n", @ia);
-	printf("inode-free:             %d\n", @ifree);
+ ext2fs*:::orphan_add             { @add = count(); }
+ ext2fs*:::orphan_unlink          { @unlink = count(); }
+ ext2fs*:::orphan_release         { @rel = count(); }
+ ext2fs*:::orphan_release_failed  { @relfail = count(); }
+ ext2fs*:::orphan_drain_stop      { @drainstop = count(); }
+ ext2fs*:::inode_alloc            { @ia = count(); }
+ ext2fs*:::inode_free             { @ifree = count(); }
+ ext2fs*:::reclaim                { @rc = count(); }
+ ext2fs*:::truncate_failed        { @tf = count(); }
+ END {
+	printf("orphan_add:             %d\n", @add);
+	printf("orphan_unlink:          %d\n", @unlink);
+	printf("orphan_release:         %d\n", @rel);
+	printf("orphan_release_failed:  %d\n", @relfail);
+	printf("orphan_drain_stop:      %d\n", @drainstop);
+	printf("inode_alloc:            %d\n", @ia);
+	printf("inode_free:             %d\n", @ifree);
 	printf("reclaim:                %d\n", @rc);
-	printf("truncate-failed:        %d\n", @tf);
-}
+	printf("truncate_failed:        %d\n", @tf);
+ }
 ' >"$LOGD" 2>&1 &
 DTSCLEAN=$!
 sleep 1
 
-# Workload: keep files open while unlinking them (orphan-add while
-# still open), then let close trigger release; loop for reclaim
-# pressure.  Background subshells each open/close/unlink a file.
+# Workload: exercise the orphan lifecycle.
+#   Phase 1 (open-unlink-close): process A opens a file and keeps the fd
+#   open while process B unlinks the name.  An open-but-unlinked inode is
+#   added to the orphan list (orphan_add); when A closes its last reference
+#   the inode is released (orphan_release) and its number freed (inode_free).
+#   This is the only way to create an orphan: the inode must be open when
+#   the name is removed, and closed afterwards.
 (
 	i=0
 	while [ "$i" -lt 100 ]; do
 		(
-			: > "$MNT/sdttest.$$.$i" || exit 0
-			rm -f "$MNT/sdttest.$$.$i"
+			f="$MNT/sdttest.$$.$i"
+			exec 3>"$f" || exit 0
+			echo data >&3
+			# Another process unlinks the name while we hold fd 3 open.
+			rm -f "$f"
+			# Closing the last reference triggers orphan release.
+			exec 3>&-
 		) &
 		i=$((i + 1))
 	done
@@ -85,12 +98,30 @@ wait "$DTSCLEAN" 2>/dev/null || true
 
 cat "$LOGD"
 
-# Sanity: the load-bearing probes (orphan-add, inode-alloc) should
-# have fired for a successful run.  Report failure if not.
-if grep -qE '^orphan-add: +[1-9]' "$LOGD" &&
-   grep -qE '^inode-alloc: +[1-9]' "$LOGD"; then
-	echo "SDT exercise: OK"
-else
-	echo "SDT exercise: probes did not fire as expected (see above)" >&2
+# Sanity: the full happy path must have fired independently --
+#   orphan_add (orphan created), orphan_unlink (detached from chain),
+#   orphan_release (number freed), inode_alloc/inode_free (inode
+#   lifecycle).  A non-zero orphan_release_failed is a real release
+#   failure to report, distinct from a probe that simply never fired.
+fail=0
+check() { # name, regex
+	if ! grep -qE "^$1: +[1-9]" "$LOGD"; then
+		echo "MISSING probe (expected >0): $2" >&2
+		fail=1
+	fi
+}
+check orphan_add        "orphan_add (orphan created on open-unlink)"
+check orphan_unlink     "orphan_unlink (detached from chain)"
+check orphan_release    "orphan_release (inode number freed)"
+check inode_alloc       "inode_alloc (inode allocated)"
+check inode_free        "inode_free (inode freed)"
+
+if grep -qE '^orphan_release_failed: +[1-9]' "$LOGD"; then
+	echo "NOTE: orphan_release_failed fired (real release failure; see above)" >&2
+fi
+
+if [ "$fail" -ne 0 ]; then
+	echo "SDT exercise: lifecycle probes did not all fire (see above)" >&2
 	exit 1
 fi
+echo "SDT exercise: OK (add/unlink/release/inode lifecycle observed)"
