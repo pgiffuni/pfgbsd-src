@@ -618,11 +618,8 @@ ext2_orphan_drain(struct ext2mount *ump, const char *context)
 		 */
 		if (ip->i_vnode->v_usecount > 1) {
 			printf("ext2fs: %s: orphan inode %u still open, "
-			    "leaving it listed [H1DBG usecount=%d holdcnt=%d "
-			    "mode=%o nlink=%d flags=%x dtime=%u vtype=%d]\n",
-			    context, ino, vp->v_usecount, vp->v_holdcnt,
-			    ip->i_mode, (int)ip->i_nlink, ip->i_flag,
-			    ip->i_dtime, vp->v_type);
+			    "leaving it listed\n",
+			    context, ino);
 			vput(vp);
 			ino = next;
 			continue;

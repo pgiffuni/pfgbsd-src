@@ -78,20 +78,6 @@ SDT_PROBE_DEFINE5(ext2fs, , trace, ext2_dirbadentry_error,
     "char*", "int", "uint32_t", "uint16_t", "uint8_t");
 
 /*
- * Debug flag for ext2fs create/inode allocation tracing.
- * Defined in ext2_alloc.c.
- */
-extern int ext2_debug_create;
-
-#define EXT2_DEBUG_CREATE(fmt, ...) \
-    do { \
-        if (ext2_debug_create) \
-            printf("ext2fs: " fmt "\n", ##__VA_ARGS__); \
-    } while (0)
-
-/* The vfs.ext2fs sysctl node is defined once, in ext2_alloc.c. */
-
-/*
    DIRBLKSIZE in ffs is DEV_BSIZE (in most cases 512)
    while it is the native blocksize in ext2fs - thus, a #define
    is no longer appropriate
@@ -931,8 +917,6 @@ ext2_direnter(struct inode *ip, struct vnode *dvp, struct componentname *cnp)
 	int error;
 
 	dp = VTOI(dvp);
-	EXT2_DEBUG_CREATE("direnter: parent ino=%ju child ino=%ju name=%.*s",
-	    (uintmax_t)dp->i_number, (uintmax_t)ip->i_number, (int)cnp->cn_namelen, cnp->cn_nameptr);
 	newdir.e2d_ino = htole32(ip->i_number);
 	if (EXT2_HAS_INCOMPAT_FEATURE(ip->i_e2fs,
 	    EXT2F_INCOMPAT_FTYPE)) {
@@ -949,7 +933,6 @@ ext2_direnter(struct inode *ip, struct vnode *dvp, struct componentname *cnp)
 			dp->i_flag &= ~IN_E3INDEX;
 			dp->i_flag |= IN_CHANGE | IN_UPDATE;
 		}
-		EXT2_DEBUG_CREATE("direnter: htree_add_entry error=%d", error);
 		return (error);
 	}
 
@@ -971,16 +954,14 @@ ext2_direnter(struct inode *ip, struct vnode *dvp, struct componentname *cnp)
 	 * be on a directory block boundary and we will write the
 	 * new entry into a fresh block.
 	 */
-	if (dp->i_count == 0) {
-		EXT2_DEBUG_CREATE("direnter: add_first_entry");
+	if (dp->i_count == 0)
 		return ext2_add_first_entry(dvp, &newdir, cnp);
-	}
+
 
 	error = ext2_add_entry(dvp, &newdir);
 	if (!error && dp->i_endoff && dp->i_endoff < dp->i_size)
 		error = ext2_truncate(dvp, (off_t)dp->i_endoff, IO_SYNC,
 		    cnp->cn_cred, curthread);
-	EXT2_DEBUG_CREATE("direnter: add_entry error=%d", error);
 	return (error);
 }
 
