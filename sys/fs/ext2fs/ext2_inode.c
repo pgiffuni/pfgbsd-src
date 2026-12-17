@@ -66,16 +66,16 @@
  *  reclaim:        ino, flags; fired when the in-core inode is
  *                  about to be discarded.  This is the vnode
  *                  reclamation transition, distinct from freeing
- *                  the inode number (orphan-release, in
+ *                  the inode number (orphan_release, in
  *                  ext2_orphan.c): an inode number can be freed
  *                  while the vnode is retained, or the vnode
  *                  reclaimed without a clean number release, so
  *                  the two must not be inferred from each other.
- *  truncate-failed: ino, error; fired when a truncate returns an
+ *  truncate_failed: ino, error; fired when a truncate returns an
  *                  error, for stage diagnosis.
  */
 SDT_PROBE_DEFINE2(ext2fs, , inode, reclaim, "ino_t", "uint32_t");
-SDT_PROBE_DEFINE2(ext2fs, , inode, truncate-failed, "ino_t", "int");
+SDT_PROBE_DEFINE2(ext2fs, , inode, truncate_failed, "ino_t", "int");
 
 /*
  * Update the access, modified, and inode change times as specified by the
@@ -620,7 +620,7 @@ ext2_truncate(struct vnode *vp, off_t length, int flags, struct ucred *cred,
 	cluster_init_vn(&ip->i_clusterw);
 
 	if (error)
-		SDT_PROBE2(ext2fs, , inode, truncate-failed, ip->i_number,
+		SDT_PROBE2(ext2fs, , inode, truncate_failed, ip->i_number,
 		    error);
 	return (error);
 }

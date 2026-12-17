@@ -73,12 +73,12 @@ SDT_PROBE_DEFINE2(ext2fs, , alloc, ext2_vfree_doublefree, "char*", "ino_t");
 
 /*
  * SDT probes for inode allocation/free: state transitions with
- * stable args.  inode-alloc fires when the vnode is fully
- * constructed and handed back; inode-free fires after the bitmap
+ * stable args.  inode_alloc fires when the vnode is fully
+ * constructed and handed back; inode_free fires after the bitmap
  * bit and counters are updated.  Observational only.
  */
-SDT_PROBE_DEFINE2(ext2fs, , inode, inode-alloc, "ino_t", "uint32_t");
-SDT_PROBE_DEFINE1(ext2fs, , inode, inode-free, "ino_t");
+SDT_PROBE_DEFINE2(ext2fs, , inode, inode_alloc, "ino_t", "uint32_t");
+SDT_PROBE_DEFINE1(ext2fs, , inode, inode_free, "ino_t");
 
 static daddr_t	ext2_alloccg(struct inode *, int, daddr_t, int);
 static daddr_t	ext2_clusteralloc(struct inode *, int, daddr_t, int);
@@ -905,7 +905,7 @@ ext2_valloc(struct vnode *pvp, int mode, struct ucred *cred, struct vnode **vpp)
 
 	vn_set_state(vp, VSTATE_CONSTRUCTED);
 	*vpp = vp;
-	SDT_PROBE2(ext2fs, , inode, inode-alloc, ino, mode);
+	SDT_PROBE2(ext2fs, , inode, inode_alloc, ino, mode);
 
 	return (0);
 
@@ -1983,7 +1983,7 @@ ext2_vfree(struct vnode *pvp, ino_t ino, int mode)
 	EXT2_UNLOCK(ump);
 	ext2_gd_i_bitmap_csum_set(fs, cg, bp);
 	bdwrite(bp);
-	SDT_PROBE1(ext2fs, , inode, inode-free, ino);
+	SDT_PROBE1(ext2fs, , inode, inode_free, ino);
 	return (0);
 }
 
