@@ -71,6 +71,15 @@ SDT_PROBE_DEFINE3(ext2fs, , alloc, ext2_nodealloccg_bmap_corrupted,
 SDT_PROBE_DEFINE2(ext2fs, , alloc, ext2_blkfree_bad_block, "ino_t", "e4fs_daddr_t");
 SDT_PROBE_DEFINE2(ext2fs, , alloc, ext2_vfree_doublefree, "char*", "ino_t");
 
+/*
+ * SDT probes for inode allocation/free: state transitions with
+ * stable args.  inode-alloc fires when the vnode is fully
+ * constructed and handed back; inode-free fires after the bitmap
+ * bit and counters are updated.  Observational only.
+ */
+SDT_PROBE_DEFINE2(ext2fs, , inode, inode-alloc, "ino_t", "uint32_t");
+SDT_PROBE_DEFINE1(ext2fs, , inode, inode-free, "ino_t");
+
 static daddr_t	ext2_alloccg(struct inode *, int, daddr_t, int);
 static daddr_t	ext2_clusteralloc(struct inode *, int, daddr_t, int);
 static u_long	ext2_dirpref(struct inode *);
@@ -896,6 +905,7 @@ ext2_valloc(struct vnode *pvp, int mode, struct ucred *cred, struct vnode **vpp)
 
 	vn_set_state(vp, VSTATE_CONSTRUCTED);
 	*vpp = vp;
+	SDT_PROBE2(ext2fs, , inode, inode-alloc, ino, mode);
 
 	return (0);
 
@@ -1934,6 +1944,7 @@ ext2_vfree(struct vnode *pvp, ino_t ino, int mode)
 	struct buf *bp;
 	struct ext2mount *ump;
 	int error, cg;
+	ino_t ino_idx;
 	char *ibp;
 
 	pip = VTOI(pvp);
@@ -1944,6 +1955,7 @@ ext2_vfree(struct vnode *pvp, ino_t ino, int mode)
 		    pip->i_devvp, (uintmax_t)ino, fs->e2fs_fsmnt);
 
 	cg = ino_to_cg(fs, ino);
+	ino_idx = (ino - 1) % fs->e2fs_ipg;
 	error = bread(pip->i_devvp,
 	    fsbtodb(fs, e2fs_gd_get_i_bitmap(&fs->e2fs_gd[cg])),
 	    (int)fs->e2fs_bsize, NOCRED, &bp);
@@ -1951,14 +1963,13 @@ ext2_vfree(struct vnode *pvp, ino_t ino, int mode)
 		return (error);
 	}
 	ibp = (char *)bp->b_data;
-	ino = (ino - 1) % fs->e2fs_ipg;
-	if (isclr(ibp, ino)) {
+	if (isclr(ibp, ino_idx)) {
 		SDT_PROBE2(ext2fs, , alloc, ext2_vfree_doublefree,
-		    fs->e2fs_fsmnt, ino);
+		    fs->e2fs_fsmnt, ino_idx);
 		brelse(bp);
 		return (ENOENT);
 	}
-	clrbit(ibp, ino);
+	clrbit(ibp, ino_idx);
 	EXT2_LOCK(ump);
 	fs->e2fs_ficount++;
 	e2fs_gd_set_nifree(&fs->e2fs_gd[cg],
@@ -1972,6 +1983,7 @@ ext2_vfree(struct vnode *pvp, ino_t ino, int mode)
 	EXT2_UNLOCK(ump);
 	ext2_gd_i_bitmap_csum_set(fs, cg, bp);
 	bdwrite(bp);
+	SDT_PROBE1(ext2fs, , inode, inode-free, ino);
 	return (0);
 }
 

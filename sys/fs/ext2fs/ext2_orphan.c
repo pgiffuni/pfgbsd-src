@@ -51,6 +51,7 @@
 #include <sys/systm.h>
 #include <sys/mount.h>
 #include <sys/proc.h>
+#include <sys/sdt.h>
 #include <sys/vnode.h>
 #include <sys/endian.h>
 
@@ -62,6 +63,50 @@
 #include <fs/ext2fs/ext2_extattr.h>
 #include <fs/ext2fs/ext2_extern.h>
 #include <fs/ext2fs/ext2_softdep.h>
+
+/*
+ * SDT probes for the orphan list: state transitions only, no
+ * arbitrary sites, stable arguments (ino_t, not pointers).
+ * Fired outside the EXT2_LOCK critical sections that mutate the
+ * list wherever the transition is already complete, so a probe
+ * failure cannot affect correctness; if a probe must sit inside
+ * a critical section to report a consistent chain, that is
+ * documented at the call site.  Observational only: nothing in
+ * the code path depends on them being enabled.
+ *
+ *  orphan-add:      inode, predecessor, successor (the new head)
+ *  orphan-unlink:   inode, predecessor, successor; fired after the
+ *                  chain splice is written, i.e. the inode has been
+ *                  detached from the chain
+ *  orphan-release:  inode, mode, links; fired after ext2_vfree()
+ *                  completes, i.e. after the chain detach AND the
+ *                  bitmap free, so it is the END of a release, not
+ *                  its start -- do not read it as "release began"
+ *  orphan-release-failed: inode, error, stage (1=truncate,
+ *                  2=slot update, 3=chain unlink, 4=dtime update,
+ *                  5=bitmap free)
+ *  orphan-drain-stop: stopping inode, error (-1 if a release
+ *                  failed, else 0), reason (2=stopped early)
+ *
+ *  These are completed-operation events, not start events.  Note
+ *  the distinct lifecycle transitions they track: detach from the
+ *  orphan chain (orphan-unlink), free of the bitmap allocation
+ *  (orphan-release, after ext2_vfree), and vnode reclamation
+ *  (inode:reclaim, in ext2_inode.c) are three separate events; a
+ *  given inode may be detached and have its number freed without
+ *  the vnode ever being reclaimed, or reclaimed without a clean
+ *  release, so consumers must not infer one from another.
+ */
+SDT_PROBE_DEFINE3(ext2fs, , orphan, orphan-add,
+    "ino_t", "uint32_t", "uint32_t");
+SDT_PROBE_DEFINE3(ext2fs, , orphan, orphan-unlink,
+    "ino_t", "uint32_t", "uint32_t");
+SDT_PROBE_DEFINE3(ext2fs, , orphan, orphan-release,
+    "ino_t", "uint32_t", "uint16_t");
+SDT_PROBE_DEFINE3(ext2fs, , orphan, orphan-release-failed,
+    "ino_t", "int", "uint32_t");
+SDT_PROBE_DEFINE3(ext2fs, , orphan, orphan-drain-stop,
+    "ino_t", "int", "uint32_t");
 
 /*
  * Hard ceiling on the number of entries walked before a chain is declared
@@ -163,6 +208,8 @@ ext2_orphan_add(struct inode *ip)
 
 	error = ext2_sbupdate(ump, MNT_WAIT);
 	EXT2_CRASH(EXT2_CRASH_AFTER_ORPHAN_ADD);
+	SDT_PROBE3(ext2fs, , orphan, orphan-add,
+	    ip->i_number, prev, ip->i_number);
 	return (error);
 }
 
@@ -247,7 +294,11 @@ ext2_orphan_unlink(struct inode *ip, uint32_t next)
 		fs->e2fs->e3fs_last_orphan = htole32(next);
 		EXT2_UNLOCK(ump);
 		ip->i_flag &= ~IN_ORPHAN_UNLINK;
-		return (ext2_sbupdate(ump, MNT_WAIT));
+		error = ext2_sbupdate(ump, MNT_WAIT);
+		if (error == 0)
+			SDT_PROBE3(ext2fs, , orphan, orphan-unlink,
+			    ip->i_number, next, 0);
+		return (error);
 	}
 
 	if (!ext2_orphan_valid(fs, cur)) {
@@ -285,6 +336,9 @@ ext2_orphan_unlink(struct inode *ip, uint32_t next)
 			pip->i_dtime = next;
 			pip->i_flag |= IN_CHANGE;
 			error = ext2_update(pvp, 1);
+			if (error == 0)
+				SDT_PROBE3(ext2fs, , orphan, orphan-unlink,
+				    ip->i_number, nxt, next);
 			break;
 		}
 		if (nxt == 0 || !ext2_orphan_valid(fs, nxt))
@@ -441,8 +495,11 @@ ext2_orphan_release(struct inode *ip)
 		    "at release (ENXIO, buffers gone); blocks "
 		    "will leak\n", fs->e2fs_fsmnt,
 		    (uintmax_t)ip->i_number);
-	} else if (error)
+	} else if (error) {
+		SDT_PROBE3(ext2fs, , orphan, orphan-release-failed,
+		    ip->i_number, error, 1);	/* truncate */
 		return (error);
+	}
 
 	error = ext2_extattr_free(ip);
 	if (error == ENXIO)
@@ -474,8 +531,11 @@ ext2_orphan_release(struct inode *ip)
 	 * still recognisable as the list entry until it is detached.
 	 */
 	error = ext2_update(vp, 1);
-	if (error)
+	if (error) {
+		SDT_PROBE3(ext2fs, , orphan, orphan-release-failed,
+		    ip->i_number, error, 2);	/* slot update */
 		return (error);
+	}
 
 	/*
 	 * Detach before clearing i_dtime.  Clearing it first would, on a
@@ -490,14 +550,20 @@ ext2_orphan_release(struct inode *ip)
 	 */
 	error = ext2_orphan_unlink(ip, next);
 	EXT2_CRASH(EXT2_CRASH_IN_ORPHAN_REMOVE);
-	if (error != 0 && error != ENOENT)
+	if (error != 0 && error != ENOENT) {
+		SDT_PROBE3(ext2fs, , orphan, orphan-release-failed,
+		    ip->i_number, error, 3);	/* chain unlink */
 		return (error);
+	}
 
 	ip->i_dtime = 0;
 	ip->i_flag |= IN_CHANGE;
 	error = ext2_update(vp, 1);
-	if (error)
+	if (error) {
+		SDT_PROBE3(ext2fs, , orphan, orphan-release-failed,
+		    ip->i_number, error, 4);	/* dtime update */
 		return (error);
+	}
 
 	/*
 	 * The number may already be free: a stale chain successor
@@ -510,8 +576,11 @@ ext2_orphan_release(struct inode *ip)
 	 * release so the caller retains and retries.
 	 */
 	error = ext2_vfree(vp, ip->i_number, mode);
-	if (error != 0 && error != ENOENT)
+	if (error != 0 && error != ENOENT) {
+		SDT_PROBE3(ext2fs, , orphan, orphan-release-failed,
+		    ip->i_number, error, 5);	/* bitmap free */
 		return (error);
+	}
 	/*
 	 * The inode number is back with the allocator.  Record that
 	 * the release completed: a zero-mode inode without this flag
@@ -522,6 +591,8 @@ ext2_orphan_release(struct inode *ip)
 	 */
 	ip->i_flag |= IN_ORPHAN_RELEASED;
 	EXT2_CRASH(EXT2_CRASH_AFTER_ORPHAN_REMOVE);
+	SDT_PROBE3(ext2fs, , orphan, orphan-release,
+	    ip->i_number, mode, (uint16_t)ip->i_nlink);
 	return (0);
 }
 
@@ -656,6 +727,8 @@ ext2_orphan_drain(struct ext2mount *ump, const char *context)
 	EXT2_LOCK(ump);
 	head = le32toh(fs->e2fs->e3fs_last_orphan);
 	EXT2_UNLOCK(ump);
+	SDT_PROBE3(ext2fs, , orphan, orphan-drain-stop,
+	    ino, failed ? -1 : 0, 2);	/* reason: 2=stopped early */
 	printf("ext2fs: %s: stopped after %ju orphan(s), head %u%s\n",
 	    context, (uintmax_t)n, head,
 	    failed ? " (release failed)" : "");
