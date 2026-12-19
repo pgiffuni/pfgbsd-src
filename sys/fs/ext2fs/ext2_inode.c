@@ -58,6 +58,8 @@
 #include <fs/ext2fs/ext2_softdep.h>
 #include <fs/ext2fs/ext2_extattr.h>
 
+SDT_PROVIDER_DECLARE(ext2fs);
+
 /*
  * SDT probes for inode reclaim and truncate failure, fired at
  * state transitions with stable args.  Observational only; no
