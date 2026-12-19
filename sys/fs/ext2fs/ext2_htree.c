@@ -579,7 +579,6 @@ ext2_htree_split_dirblock(struct inode *ip, char *block1, char *block2,
 	ext2_htree_hash(entry->e2d_name, entry->e2d_namlen, hash_seed,
 	    hash_version, &new_entry_hash, NULL);
 
-
 	/*
 	 * Allocate temporary storage for sort descriptors to avoid overlap
 	 * with destination entries in block2. Maximum entries is (blksize /

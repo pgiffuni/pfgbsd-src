@@ -64,6 +64,8 @@
 #include <fs/ext2fs/ext2_extern.h>
 #include <fs/ext2fs/ext2_softdep.h>
 
+SDT_PROVIDER_DECLARE(ext2fs);
+
 /*
  * SDT probes for the orphan list: state transitions only, no
  * arbitrary sites, stable arguments (ino_t, not pointers).
