@@ -615,8 +615,9 @@ ext2_orphan_drain(struct ext2mount *ump, const char *context)
 	struct vnode *vp;
 	struct inode *ip;
 	uint64_t bound, n;
-	uint32_t ino, next, head;
-	int error, failed;
+	uint32_t ino, next, head_before, head_after;
+	uint32_t fail_ino, fail_next, last_released;
+	int error, failed, head_was_released, fail_err;
 
 	fs = ump->um_e2fs;
 	mp = ump->um_mountp;
@@ -628,11 +629,22 @@ ext2_orphan_drain(struct ext2mount *ump, const char *context)
 	if (bound > EXT2_ORPHAN_WALK_MAX)
 		bound = EXT2_ORPHAN_WALK_MAX;
 
+	/*
+	 * Diagnostic only ([EXT2-ORPHAN-DRAIN]): capture the on-disk head
+	 * before the walk, separately from the local traversal cursor, so a
+	 * post-loop head change can be attributed.  No behavior change.
+	 */
 	EXT2_LOCK(ump);
-	ino = le32toh(fs->e2fs->e3fs_last_orphan);
+	head_before = le32toh(fs->e2fs->e3fs_last_orphan);
+	ino = head_before;
 	EXT2_UNLOCK(ump);
 
 	failed = 0;
+	head_was_released = 0;
+	last_released = 0;
+	fail_ino = 0;
+	fail_next = 0;
+	fail_err = 0;
 	for (n = 0; ino != 0 && n < bound; n++) {
 		if (!ext2_orphan_valid(fs, ino)) {
 			printf("ext2fs: %s: orphan inode %u out of range, "
@@ -650,12 +662,17 @@ ext2_orphan_drain(struct ext2mount *ump, const char *context)
 			printf("ext2fs: %s: orphan inode %u busy (%d), "
 			    "stopping at entry %ju\n", context, ino, error,
 			    (uintmax_t)n);
+			fail_ino = ino;
+			fail_err = error;
 			break;
 		}
 		if (error) {
 			printf("ext2fs: %s: orphan inode %u unreadable (%d), "
 			    "stopping at entry %ju\n", context, ino, error,
 			    (uintmax_t)n);
+			fail_ino = ino;
+			fail_err = error;
+			fail_next = 0;	/* successor not read: VGET failed */
 			break;
 		}
 		ip = VTOI(vp);
@@ -700,7 +717,11 @@ ext2_orphan_drain(struct ext2mount *ump, const char *context)
 
 		error = ext2_orphan_release(ip);
 		vput(vp);
-		if (error) {
+		if (error == 0) {
+			last_released = ino;
+			if (ino == head_before)
+				head_was_released = 1;
+		} else {
 			/*
 			 * The entry is still on the list and still owns
 			 * blocks; releasing the successor would leave a gap
@@ -727,13 +748,20 @@ ext2_orphan_drain(struct ext2mount *ump, const char *context)
 	 * these inodes still hold.
 	 */
 	EXT2_LOCK(ump);
-	head = le32toh(fs->e2fs->e3fs_last_orphan);
+	head_after = le32toh(fs->e2fs->e3fs_last_orphan);
 	EXT2_UNLOCK(ump);
 	SDT_PROBE3(ext2fs, , orphan, orphan_drain_stop,
 	    ino, failed ? -1 : 0, 2);	/* reason: 2=stopped early */
 	printf("ext2fs: %s: stopped after %ju orphan(s), head %u%s\n",
-	    context, (uintmax_t)n, head,
+	    context, (uintmax_t)n, head_after,
 	    failed ? " (release failed)" : "");
+	printf("[EXT2-ORPHAN-DRAIN] context=%s entry=%ju fail_ino=%u "
+	    "fail_err=%d fail_next=%u head_before=%u local_ino_at_stop=%u "
+	    "head_after=%u head_changed=%d head_before_released=%d "
+	    "last_released=%u\n",
+	    context, (uintmax_t)n, fail_ino, fail_err, fail_next, head_before,
+	    ino, head_after,
+	    head_before != head_after, head_was_released, last_released);
 }
 
 /*
