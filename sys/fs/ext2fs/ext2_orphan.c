@@ -52,6 +52,7 @@
 #include <sys/mount.h>
 #include <sys/proc.h>
 #include <sys/sdt.h>
+#include <sys/sysctl.h>
 #include <sys/vnode.h>
 #include <sys/endian.h>
 
@@ -109,6 +110,18 @@ SDT_PROBE_DEFINE3(ext2fs, , orphan, orphan_release_failed,
     "ino_t", "int", "uint32_t");
 SDT_PROBE_DEFINE3(ext2fs, , orphan, orphan_drain_stop,
     "ino_t", "int", "uint32_t");
+
+/*
+ * Runtime toggle for the per-entry orphan drain trace
+ * ([EXT2-ORPHAN-DRAIN-ENTRY]).  Default off; enable for a short
+ * reproduction to record the drain's exact traversal sequence (entry,
+ * inode, successor or VGET error) to correlate with the
+ * [EXT2-ORPHAN-RELEASE] head trace.  No effect on behavior when 0.
+ */
+static int orphan_diag = 0;
+SYSCTL_DECL(_vfs_ext2fs);
+SYSCTL_INT(_vfs_ext2fs, OID_AUTO, orphan_diag, CTLFLAG_RW, &orphan_diag, 0,
+    "Trace each orphan-drain entry/inode/successor");
 
 /*
  * Diagnostic-only state for the [EXT2-ORPHAN-RELEASE] head trace: is a
@@ -317,12 +330,13 @@ ext2_orphan_unlink(struct inode *ip, uint32_t next)
 			printf("[EXT2-ORPHAN-RELEASE] ino=%u next=%u "
 			    "head_before=%u is_head=1 head_after=%u "
 			    "drain=1 cursor=%u\n",
-			    ip->i_number, next, cur, next, diag_drain_cursor);
+			    (uint32_t)ip->i_number, next, cur, next,
+			    diag_drain_cursor);
 		else
 			printf("[EXT2-ORPHAN-RELEASE] ino=%u next=%u "
 			    "head_before=%u is_head=1 head_after=%u "
 			    "drain=0\n",
-			    ip->i_number, next, cur, next);
+			    (uint32_t)ip->i_number, next, cur, next);
 		ip->i_flag &= ~IN_ORPHAN_UNLINK;
 		error = ext2_sbupdate(ump, MNT_WAIT);
 		if (error == 0)
@@ -674,10 +688,17 @@ ext2_orphan_drain(struct ext2mount *ump, const char *context)
 	fail_next = 0;
 	fail_err = 0;
 	for (n = 0; ino != 0 && n < bound; n++) {
+		if (orphan_diag)
+			printf("[EXT2-ORPHAN-DRAIN-ENTRY] entry=%ju ino=%u "
+			    "(pre-vget)\n", (uintmax_t)n, ino);
 		if (!ext2_orphan_valid(fs, ino)) {
 			printf("ext2fs: %s: orphan inode %u out of range, "
 			    "stopping at entry %ju\n", context, ino,
 			    (uintmax_t)n);
+			if (orphan_diag)
+				printf("[EXT2-ORPHAN-DRAIN-ENTRY] entry=%ju "
+				    "ino=%u error=invalid\n",
+				    (uintmax_t)n, ino);
 			break;
 		}
 		/*
@@ -698,6 +719,10 @@ ext2_orphan_drain(struct ext2mount *ump, const char *context)
 			printf("ext2fs: %s: orphan inode %u unreadable (%d), "
 			    "stopping at entry %ju\n", context, ino, error,
 			    (uintmax_t)n);
+			if (orphan_diag)
+				printf("[EXT2-ORPHAN-DRAIN-ENTRY] entry=%ju "
+				    "ino=%u error=%d\n",
+				    (uintmax_t)n, ino, error);
 			fail_ino = ino;
 			fail_err = error;
 			fail_next = 0;	/* successor not read: VGET failed */
@@ -705,6 +730,9 @@ ext2_orphan_drain(struct ext2mount *ump, const char *context)
 		}
 		ip = VTOI(vp);
 		next = ip->i_dtime;
+		if (orphan_diag)
+			printf("[EXT2-ORPHAN-DRAIN-ENTRY] entry=%ju ino=%u "
+			    "next=%u\n", (uintmax_t)n, ino, next);
 
 		if (next == ino) {
 			printf("ext2fs: %s: orphan inode %u links to itself, "
