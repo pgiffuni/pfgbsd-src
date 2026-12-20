@@ -111,6 +111,16 @@ SDT_PROBE_DEFINE3(ext2fs, , orphan, orphan_drain_stop,
     "ino_t", "int", "uint32_t");
 
 /*
+ * Diagnostic-only state for the [EXT2-ORPHAN-RELEASE] head trace: is a
+ * drain currently running, and what is its local cursor?  Set/cleared by
+ * ext2_orphan_drain() around its release loop, read by
+ * ext2_orphan_unlink() when it updates the head.  Not part of the
+ * algorithm; no behavior depends on these values.
+ */
+static int	diag_in_drain;
+static uint32_t diag_drain_cursor;
+
+/*
  * Hard ceiling on the number of entries walked before a chain is declared
  * corrupt.  A well-formed list cannot be longer than the inode table, so
  * anything at or above this is a symptom rather than a filesystem state.
@@ -295,6 +305,24 @@ ext2_orphan_unlink(struct inode *ip, uint32_t next)
 		EXT2_LOCK(ump);
 		fs->e2fs->e3fs_last_orphan = htole32(next);
 		EXT2_UNLOCK(ump);
+		/*
+		 * Diagnostic-only: log every head-changing release, tagged
+		 * with the drain context when the unlink happens during a
+		 * drain and the released inode is (or relates to) the
+		 * drain's cursor, so releases can be correlated with the
+		 * drain's entry sequence.
+		 */
+		if (diag_in_drain && (ip->i_number == diag_drain_cursor ||
+		    next == diag_drain_cursor))
+			printf("[EXT2-ORPHAN-RELEASE] ino=%u next=%u "
+			    "head_before=%u is_head=1 head_after=%u "
+			    "drain=1 cursor=%u\n",
+			    ip->i_number, next, cur, next, diag_drain_cursor);
+		else
+			printf("[EXT2-ORPHAN-RELEASE] ino=%u next=%u "
+			    "head_before=%u is_head=1 head_after=%u "
+			    "drain=0\n",
+			    ip->i_number, next, cur, next);
 		ip->i_flag &= ~IN_ORPHAN_UNLINK;
 		error = ext2_sbupdate(ump, MNT_WAIT);
 		if (error == 0)
@@ -715,7 +743,15 @@ ext2_orphan_drain(struct ext2mount *ump, const char *context)
 			continue;
 		}
 
+		/*
+		 * Diagnostic: tag this release as part of the drain and
+		 * remember the cursor, so ext2_orphan_unlink() can mark
+		 * head-changing releases that correlate with this walk.
+		 */
+		diag_in_drain = 1;
+		diag_drain_cursor = ino;
 		error = ext2_orphan_release(ip);
+		diag_in_drain = 0;
 		vput(vp);
 		if (error == 0) {
 			last_released = ino;
