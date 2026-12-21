@@ -138,25 +138,49 @@ exact script/kernel revisions:
   task-specific modified image (the 86,482 run) and a pristine run
   image/console are needed; none are currently available (404s).
 
-6. Differential source lead (soft-updates deferred writes)
----------------------------------------------------------
-The branch ADDs ext2 soft-updates dependency-graph files not present in
-pristine main (ext2_softdep.c/h/_subr.c) and includes commits that defer
-metadata block writes behind dependencies, e.g.:
-  4c2f4582a9c ext2fs: Record metadata write ordering in a dependency graph
-  42176dbc78f ext2fs: Defer a new metadata block's write, gated on its dependency
-(plus crash-injection/selectable-deferred-write-class commits).  These
-can delay when a block's write/accounting is finalized.  Because the
-reported df measurement is taken MOUNTED/BUSY before unmount/quiesce,
-deferred-but-not-yet-written blocks could differ from the clean
-unmounted counters.  The clean 6c final image (post-unmount) shows
-~1.03M free blocks, consistent with deferred writes completing on
-unmount.  This is a LEAD, not a confirmed cause: whether the deferral
-completes before the measurement (and whether it changes the specific
-262,133/86,482 figures) requires the quiescent counters and the exact
-script revision.  Differential source work (section 4A/5) should confirm
-whether any branch change retains or delays block deallocation beyond
-pristine, and whether the busy-vs-quiesced timing explains the delta.
+6. Differential source analysis (deferred writes) — and closing the
+   original comparison as unrecoverable
+-------------------------------------------------------
+6.1 The original 175,651 comparison is CLOSED AS UNRECOVERABLE.  The
+    modified/pristine figures come from runs with (a) incorrect df field
+    selection (labels crossed: "free blocks" is actually ifree) and
+    (b) a mounted/busy pre-unmount reading.  The artifacts (task-specific
+    modified and pristine images/consoles) are not recoverable (404s).
+    The 175,651 is therefore recorded as an UNVERIFIED OBSERVATION, not
+    a demonstrated block leak, and is NOT attributed to soft updates.
+
+6.2 Differential of the deferred-write commits (the concrete reviewable
+    differences).  The branch adds soft-updates dependency-graph files
+    absent from pristine main and two relevant commits:
+      4c2f4582a9c  record metadata write ordering in a dependency graph
+      42176dbc78f  defer a new metadata block's write, gated on its
+                   dependency (ext2_dep_defer; off by default).
+    Key finding: the deferral path is INACTIVE under normal stress2:
+      - ext2_dep_defer() is gated on ext2_softdep_async & class != 0 AND
+        the buffer having a PENDING prerequisite (ext2_softdep_subr.c:226,
+        :259; callers in ext2_balloc.c EXT2_SD_ASYNC_NEWBLK and
+        ext2_htree/ext2_lookup EXT2_SD_ASYNC_DIR).
+      - ext2_softdep_async is a plain int initialized to 0
+        (ext2_softdep.c:59) and has NO assignment/sysctl setter anywhere
+        in the tree -- so it stays 0 and the deferral never engages.
+      - the "async" MOUNT OPTION is explicitly refused
+        (ext2_vfsops.c ~970: mp->mnt_flag &= ~MNT_ASYNC;
+         MNTK_NOASYNC), with the rationale that async would turn ext2fs's
+         synchronous metadata writes into delayed writes and break the
+         block-never-free-while-referenced guarantee.
+    Therefore the deferred-write commits are a latent/opt-in mechanism
+    (for write-ordering/crash-injection testing), NOT an active cause of
+    any historical stress2 block-usage difference.  They do not, by
+    default, introduce write deferral or retention under mkfifo/dirrename.
+
+6.3 Dependency completion / writeback interactions (for completeness,
+    since the task asked): dependencies are retired when the wrapper
+    writes or discards the buffer; ext2_dep_drive forces prerequisites
+    before a dependent I/O; ext2_softdep_unmount reports and deliberately
+    leaks (rather than hang on) dependencies still pending at unmount
+    (ext2_softdep.c:95+).  With the deferral inactive (6.2), these paths
+    are not exercised by the standard workload.  fsync/syncer behavior
+    with deferral inactive is the normal synchronous path.
 
 7. Preliminary conclusion (what is and is not established)
 --------------------------------------------------------
@@ -196,18 +220,32 @@ would need source functions, invariant, failure scenario, test, and
 regression risk per the implementation-plan format, and would be
 evaluated against pristine HEAD with matched workloads (section 3/8).
 
-9. Recommended next experiment
------------------------------------------------------
-  1. Pin the exact ext2fs6c.sh revision used for the reported runs
-     (the awk fields and labels) and reproduce one modified and one
-     pristine run with matched geometry/params/duration.
-  2. At a QUIESCED/unmounted state, capture superblock free-blocks and
-     free-inodes, bitmap popcounts, `df -ik` WITH header, and e2fsck
-     -fn for both; reconcile counters.  Compare per completed
-     incarnation (actual mkfifo/dirrename counts), not nominal runtime.
-  3. Only if a real retention is confirmed, do differential source
-     analysis (block alloc/free, softdep deps, orphan, vnode reclaim)
-     and evaluate optimizations against the acceptance criteria.
+9. Recommended next experiment (corrected harness; original comparison closed)
+---------------------------------------------------------------------------
+  The original modified-vs-pristine comparison is closed as UNRECOVERABLE
+  (unverified observation; wrong df fields + busy-mounted).  Do not
+  retrieve old artifacts.  Instead, prepare a CORRECTED ext2fs6c harness
+  that (per the review) captures:
+    - `df -ik` WITH its header, at mounted / quiesced / post-unmount
+      states separately (not a single busy mid-run reading);
+    - superblock free-blocks/free-inodes AND block/inode bitmap
+      popcounts, recorded separately and at each state;
+    - actual mkfifo/dirrename incarnation counts (not nominal runtime);
+    - the final disk image and complete console preserved;
+    - the exact source commit and test-script checksum identified.
+  Then ask pho to run it on ext2-softupdates AND pristine HEAD, matched
+  geometry/script/params/duration, when convenient.  Reconcile
+  superblock vs bitmap vs df at each state; compare per completed
+  incarnation.  Only if a real retention is confirmed, do differential
+  source analysis and evaluate optimizations against the acceptance
+  criteria (no consistency regressions, no unexpected retained increase,
+  improved reclamation/throughput, reproducible, no unverified df
+  assumptions).
+  Meanwhile, the differential source analysis of the deferred-write
+  commits (section 6) shows they are inactive by default (no setter for
+  ext2_softdep_async; async mount refused), so they are not an active
+  cause under the standard workload -- investigate them only as a
+  latent write-ordering feature.
 
 10. What remains unproven
 -----------------------------------------------------
