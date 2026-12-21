@@ -247,6 +247,16 @@ evaluated against pristine HEAD with matched workloads (section 3/8).
   cause under the standard workload -- investigate them only as a
   latent write-ordering feature.
 
+  A corrected measurement helper is committed:
+  tests/sys/fs/ext2fs/ext2fs6c-resource-accounting.sh -- captures
+  `df -ik` WITH header at the caller-chosen state (mounted/quiesced/
+  post-unmount; it does not unmount or modify), superblock free
+  blocks/inodes and geometry (dumpe2fs -h), per-group free counts with
+  a three-way superblock-vs-sum reconcile, and e2fsck -fn.  Validated
+  on the clean 6c image (free blocks 1030056 / free inodes 262130,
+  group sums match exactly).  pho can use it for the matched
+  pristine-vs-modified runs.
+
 10. What remains unproven
 -----------------------------------------------------
   - Whether any block leak/retention exists at all (the 175,651 is not
