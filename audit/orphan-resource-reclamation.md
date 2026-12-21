@@ -243,9 +243,33 @@ evaluated against pristine HEAD with matched workloads (section 3/8).
   assumptions).
   Meanwhile, the differential source analysis of the deferred-write
   commits (section 6) shows they are inactive by default (no setter for
-  ext2_softdep_async; async mount refused), so they are not an active
-  cause under the standard workload -- investigate them only as a
-  latent write-ordering feature.
+  ext2_softdep_async; async mount refused) -- preserved conclusion: the
+  deferred-write mechanism is NOT an explanation for the observed
+  stress2 difference under the current default configuration; it is
+  latent functionality, not active behavior in ordinary runs.
+
+  The corrected accounting helper
+  (tests/sys/fs/ext2fs/ext2fs6c-resource-accounting.sh) is a permanent
+  improvement: it prevents future investigations from confusing free
+  inodes with free blocks and gives a reproducible three-way
+  (superblock/group-sum/df) accounting method.
+
+  Suggested next steps (when pho is available again), treated as
+  INDEPENDENT evidence rather than a combined gate:
+    1. Run the corrected helper on pristine HEAD and ext2-softupdates.
+    2. Capture mounted, quiesced, and post-unmount states.
+    3. Compare actual resource counts per completed incarnation.
+    4. Only investigate production optimization if a repeatable
+       difference remains.
+
+  Scope note (broader than orphan reclamation): the optimization
+  objective is improving FreeBSD ext2fs resource management and
+  throughput under stress2 workloads generally.  Orphan handling is one
+  possible contributor, not the objective itself.  Do not limit future
+  work to orphan reclamation.
+
+  For now: leave the branch untouched -- no speculative orphan changes,
+  no recovery machinery, no further instrumentation.
 
   A corrected measurement helper is committed:
   tests/sys/fs/ext2fs/ext2fs6c-resource-accounting.sh -- captures
