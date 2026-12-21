@@ -151,7 +151,27 @@ Decision summary
     not for correctness.
   - Optional: any sweep/retry/mechanism requires demonstrated frequency
     or operational significance; not justified by current evidence.
-  - Next concrete actions are non-production: pho to run the instrumented
-    6a (the discriminating ESTALE case) and a 6c run with the corrected
-    accounting script + header; then reassess whether any of O-1/O-2 is
-    justified by observed frequency.
+  - Next concrete actions are non-production and are INDEPENDENT
+    evidence streams, not a combined pass/fail gate:
+      (a) Instrumented 6a reproduction: investigate the historical
+          ESTALE.  Key question: was it a valid orphan-chain entry whose
+          vnode acquisition failed (rather than chain corruption)?  Capture
+          enough lifecycle information (per-entry trace + release trace)
+          to distinguish a valid entry with failed vnode acquisition from
+          a genuinely invalid/corrupt chain.  This does not gate anything;
+          it explains the historical observation.
+      (b) Corrected 6c run: verify the accounting script independently
+          against filesystem counters and preserve the header-bearing
+          console output.  The prior 6c traversal/filesystem checks already
+          provide strong evidence; this run improves accounting provenance
+          (the df field mapping / header), not a re-validation gate.
+    Afterward, reassess O-1/O-2 only if the evidence shows a recurring or
+    operationally significant stranded-allocation problem.  A clean 6c or
+    a single 6a does not by itself justify a mechanism; changes should be
+    driven by a reproducible failure, not by the existence of a narrow
+    theoretical window.
+
+  Diagnostics cleanup (separate, later): remove temporary kernel
+  instrumentation no longer needed, retaining the offline parser and
+  regression test.  This is independent of the O-1/O-2 decision and of
+  the two runtime runs.
