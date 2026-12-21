@@ -132,37 +132,58 @@ Identified gaps (for the prioritized plan; not fixed here, and not
 all established as defects -- G1/G2 need the focused review the
 reviewer requested):
   G1. Detached-but-not-freed window (release after detach/dt-clear,
-      before vfree completes, or vnode discarded before vfree): the
-      on-disk slot is zeroed and the inode is off the orphan list while
-      its NUMBER is still allocated.  The file DATA is already freed
-      (blocks truncated, slot zeroed); only the inode NUMBER is stranded
-      (allocated but unreachable -- a later ext2_vget returns ESTALE on
-      the zero-mode slot, and the drain will not see it as it is off the
-      list).  This is a potential space leak (stranded number), NOT
-      unrecoverable live data.  Recovering it needs a bitmap sweep or a
-      reclaim of a vnode obtainable for that number (normal vget cannot,
-      ESTALE).  Mitigations: reclaim last-chance if a vnode exists, and
-      unmount drain-before-flush; neither sweeps off-list zeroed slots.
-      Severity/justification for any sweep is a separate judgment.
+      before vfree completes, or vnode discarded before vfree): by the
+      time the inode is detached, its file DATA and on-disk inode slot
+      have already been cleared (blocks truncated, dinode zeroed,
+      i_mode 0 / dtime 0), but the INODE BITMAP BIT REMAINS SET -- the
+      number is not yet freed.  The inode is off the orphan list and
+      zero-mode, so a later ext2_vget returns ESTALE and the drain will
+      not see it (off the list).  Residual risk: a STRANDED ALLOCATED
+      NUMBER (space leak), NOT unrecoverable live data -- the data and
+      slot are already gone.  This is the case the detailed
+      audit/orphan-g1g2-review.md analyzes stage by stage, including
+      vnode lifetime and reachability.  Recovering the number needs a
+      bitmap sweep or a reclaim of an obtainable vnode; a normal vget
+      alone returns ESTALE.  Severity/justification for any sweep is a
+      separate judgment.
   G2. ext2_reclaim last-chance failure path: when the last-chance
       ext2_orphan_release fails, reclaim drops the in-core vnode (does
-      NOT call ext2_vfree and does not free the number).  So the
-      in-core retry vnode is discarded, but the ON-DISK allocation
-      persists: if the failure was before detach, the inode is still
-      listed and the next mount recovers it; if after detach/zeros, it
-      is in the G1 stranded-number window.  "inode number will be lost"
-      is therefore imprecise -- the number is not freed by reclaim and
-      is recoverable unless the inode reached the G1 zeroed-detached
-      state.  Which errors reach this path (truncate non-ENXIO, extattr,
-      slot write, unlink non-ENOENT, dtime write, vfree non-ENOENT) and
-      whether the on-disk allocation stays recoverable need the focused
-      review; the reclaim path itself does not lose the allocation.
+      NOT call ext2_vfree and does not free the number), so the on-disk
+      allocation persists.  Distinguish by detachment:
+        - pre-detach failure (truncate non-ENXIO, slot write, unlink
+          non-ENOENT): the inode is STILL LISTED, so the next mount
+          drain reclaims it -- recoverable on a later mount.
+        - post-detach failure (dtime write, or vfree after detach):
+          the inode is zeroed and off the list with the number still
+          allocated -- the G1 stranded-allocation case above.
+      "inode number will be lost" is therefore imprecise: reclaim does
+      not free the number, and pre-detach failures remain recoverable;
+      only the post-detach zeroed-detached state is stranded.  Which
+      specific errors reach the path and the resulting on-disk state
+      are itemized in audit/orphan-g1g2-review.md.
   G3. A release failure (as opposed to a busy/open skip) stops the drain
       walk rather than skipping the entry and continuing.  Preserving
       the chain is prioritized over one-pass progress; continuing past a
       failed release is not automatically safe if the failure affects a
       predecessor or the splice.  This is a deliberate choice, not
       necessarily a defect -- flagging for the plan, not fixing.
+
+  Unmount guarantee (narrow): unmount's drain-before-flush
+  (ext2_unmount -> ext2_orphan_drain before ext2_flushfiles/vflush)
+  recovers LISTED, pre-detach entries while their vnodes remain
+  available to the drain.  It does NOT close the post-detach G1 window
+  for an unreferenced inode (off the list, and with no vnode for
+  vflush to act on), and it is not implied to cover a crash in that
+  window.  See audit/orphan-g1g2-review.md for the unmount-vs-crash
+  split.
+
+  Recovery-on-demand qualification: ext2_vget(n) -> vgone(n) -> reclaim
+  last-chance can free a stranded G1 number if that number is looked up
+  (the vget returns ESTALE but the reclaim last-chance runs release and
+  vfree).  There is NO general mechanism to discover unreferenced
+  stranded inodes (the drain only walks the list; vflush only acts on
+  existing vnodes), so such a number persists as a stranded allocation
+  unless something vget's it or a future sweep runs.
 
 None of these are classified as bugs requiring a fix by this document;
 they are stated as current gaps/limits against the guarantees.
