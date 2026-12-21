@@ -233,14 +233,20 @@ evaluated against pristine HEAD with matched workloads (section 3/8).
     - actual mkfifo/dirrename incarnation counts (not nominal runtime);
     - the final disk image and complete console preserved;
     - the exact source commit and test-script checksum identified.
-  Then ask pho to run it on ext2-softupdates AND pristine HEAD, matched
-  geometry/script/params/duration, when convenient.  Reconcile
-  superblock vs bitmap vs df at each state; compare per completed
-  incarnation.  Only if a real retention is confirmed, do differential
-  source analysis and evaluate optimizations against the acceptance
-  criteria (no consistency regressions, no unexpected retained increase,
-  improved reclamation/throughput, reproducible, no unverified df
-  assumptions).
+  Then pho runs the corrected ext2fs6c workload on ext2-softupdates AND
+  pristine HEAD, matched geometry/script/params/duration, when convenient,
+  producing console logs and final disk images (pho produces artifacts; he
+  does not run my helper or tests).  I then run the accounting helper
+  offline on those images/console to reconcile superblock vs bitmap vs df
+  at each state and compare per completed incarnation.  Only if a real
+  retention is confirmed, do differential source analysis and evaluate
+  optimizations against the acceptance criteria (no consistency
+  regressions, no unexpected retained increase, improved
+  reclamation/throughput, reproducible, no unverified df assumptions).
+  Note: the corrected helper must be integrated into the workload script
+  (or invoked by the runner) so the mounted/quiesced/post-unmount states
+  and counters are actually captured during pho's run; pho does not invoke
+  it directly.
   Meanwhile, the differential source analysis of the deferred-write
   commits (section 6) shows they are inactive by default (no setter for
   ext2_softdep_async; async mount refused) -- preserved conclusion: the
@@ -255,8 +261,12 @@ evaluated against pristine HEAD with matched workloads (section 3/8).
   (superblock/group-sum/df) accounting method.
 
   Suggested next steps (when pho is available again), treated as
-  INDEPENDENT evidence rather than a combined gate:
-    1. Run the corrected helper on pristine HEAD and ext2-softupdates.
+  INDEPENDENT evidence rather than a combined gate.  pho runs the
+  workload and produces console/images; I run the accounting helper
+  offline on those artifacts (pho does not run the helper or tests):
+    1. pho runs the corrected ext2fs6c workload (with the accounting
+       capture integrated) on pristine HEAD and ext2-softupdates;
+       I run the helper offline on the resulting images/console.
     2. Capture mounted, quiesced, and post-unmount states.
     3. Compare actual resource counts per completed incarnation.
     4. Only investigate production optimization if a repeatable
