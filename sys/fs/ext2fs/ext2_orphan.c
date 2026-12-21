@@ -112,28 +112,6 @@ SDT_PROBE_DEFINE3(ext2fs, , orphan, orphan_drain_stop,
     "ino_t", "int", "uint32_t");
 
 /*
- * Runtime toggle for the per-entry orphan drain trace
- * ([EXT2-ORPHAN-DRAIN-ENTRY]).  Default off; enable for a short
- * reproduction to record the drain's exact traversal sequence (entry,
- * inode, successor or VGET error) to correlate with the
- * [EXT2-ORPHAN-RELEASE] head trace.  No effect on behavior when 0.
- */
-static int orphan_diag = 0;
-SYSCTL_DECL(_vfs_ext2fs);
-SYSCTL_INT(_vfs_ext2fs, OID_AUTO, orphan_diag, CTLFLAG_RW, &orphan_diag, 0,
-    "Trace each orphan-drain entry/inode/successor");
-
-/*
- * Diagnostic-only state for the [EXT2-ORPHAN-RELEASE] head trace: is a
- * drain currently running, and what is its local cursor?  Set/cleared by
- * ext2_orphan_drain() around its release loop, read by
- * ext2_orphan_unlink() when it updates the head.  Not part of the
- * algorithm; no behavior depends on these values.
- */
-static int	diag_in_drain;
-static uint32_t diag_drain_cursor;
-
-/*
  * Hard ceiling on the number of entries walked before a chain is declared
  * corrupt.  A well-formed list cannot be longer than the inode table, so
  * anything at or above this is a symptom rather than a filesystem state.
@@ -318,25 +296,6 @@ ext2_orphan_unlink(struct inode *ip, uint32_t next)
 		EXT2_LOCK(ump);
 		fs->e2fs->e3fs_last_orphan = htole32(next);
 		EXT2_UNLOCK(ump);
-		/*
-		 * Diagnostic-only: log every head-changing release, tagged
-		 * with the drain context when the unlink happens during a
-		 * drain and the released inode is (or relates to) the
-		 * drain's cursor, so releases can be correlated with the
-		 * drain's entry sequence.
-		 */
-		if (diag_in_drain && (ip->i_number == diag_drain_cursor ||
-		    next == diag_drain_cursor))
-			printf("[EXT2-ORPHAN-RELEASE] ino=%u next=%u "
-			    "head_before=%u is_head=1 head_after=%u "
-			    "drain=1 cursor=%u\n",
-			    (uint32_t)ip->i_number, next, cur, next,
-			    diag_drain_cursor);
-		else
-			printf("[EXT2-ORPHAN-RELEASE] ino=%u next=%u "
-			    "head_before=%u is_head=1 head_after=%u "
-			    "drain=0\n",
-			    (uint32_t)ip->i_number, next, cur, next);
 		ip->i_flag &= ~IN_ORPHAN_UNLINK;
 		error = ext2_sbupdate(ump, MNT_WAIT);
 		if (error == 0)
@@ -657,9 +616,8 @@ ext2_orphan_drain(struct ext2mount *ump, const char *context)
 	struct vnode *vp;
 	struct inode *ip;
 	uint64_t bound, n;
-	uint32_t ino, next, head_before, head_after;
-	uint32_t fail_ino, fail_next, last_released;
-	int error, failed, head_was_released, fail_err;
+	uint32_t ino, next, head_after;
+	int error, failed;
 
 	fs = ump->um_e2fs;
 	mp = ump->um_mountp;
@@ -671,34 +629,16 @@ ext2_orphan_drain(struct ext2mount *ump, const char *context)
 	if (bound > EXT2_ORPHAN_WALK_MAX)
 		bound = EXT2_ORPHAN_WALK_MAX;
 
-	/*
-	 * Diagnostic only ([EXT2-ORPHAN-DRAIN]): capture the on-disk head
-	 * before the walk, separately from the local traversal cursor, so a
-	 * post-loop head change can be attributed.  No behavior change.
-	 */
 	EXT2_LOCK(ump);
-	head_before = le32toh(fs->e2fs->e3fs_last_orphan);
-	ino = head_before;
+	ino = le32toh(fs->e2fs->e3fs_last_orphan);
 	EXT2_UNLOCK(ump);
 
 	failed = 0;
-	head_was_released = 0;
-	last_released = 0;
-	fail_ino = 0;
-	fail_next = 0;
-	fail_err = 0;
 	for (n = 0; ino != 0 && n < bound; n++) {
-		if (orphan_diag)
-			printf("[EXT2-ORPHAN-DRAIN-ENTRY] entry=%ju ino=%u "
-			    "(pre-vget)\n", (uintmax_t)n, ino);
 		if (!ext2_orphan_valid(fs, ino)) {
 			printf("ext2fs: %s: orphan inode %u out of range, "
 			    "stopping at entry %ju\n", context, ino,
 			    (uintmax_t)n);
-			if (orphan_diag)
-				printf("[EXT2-ORPHAN-DRAIN-ENTRY] entry=%ju "
-				    "ino=%u error=invalid\n",
-				    (uintmax_t)n, ino);
 			break;
 		}
 		/*
@@ -711,28 +651,16 @@ ext2_orphan_drain(struct ext2mount *ump, const char *context)
 			printf("ext2fs: %s: orphan inode %u busy (%d), "
 			    "stopping at entry %ju\n", context, ino, error,
 			    (uintmax_t)n);
-			fail_ino = ino;
-			fail_err = error;
 			break;
 		}
 		if (error) {
 			printf("ext2fs: %s: orphan inode %u unreadable (%d), "
 			    "stopping at entry %ju\n", context, ino, error,
 			    (uintmax_t)n);
-			if (orphan_diag)
-				printf("[EXT2-ORPHAN-DRAIN-ENTRY] entry=%ju "
-				    "ino=%u error=%d\n",
-				    (uintmax_t)n, ino, error);
-			fail_ino = ino;
-			fail_err = error;
-			fail_next = 0;	/* successor not read: VGET failed */
 			break;
 		}
 		ip = VTOI(vp);
 		next = ip->i_dtime;
-		if (orphan_diag)
-			printf("[EXT2-ORPHAN-DRAIN-ENTRY] entry=%ju ino=%u "
-			    "next=%u\n", (uintmax_t)n, ino, next);
 
 		if (next == ino) {
 			printf("ext2fs: %s: orphan inode %u links to itself, "
@@ -771,21 +699,9 @@ ext2_orphan_drain(struct ext2mount *ump, const char *context)
 			continue;
 		}
 
-		/*
-		 * Diagnostic: tag this release as part of the drain and
-		 * remember the cursor, so ext2_orphan_unlink() can mark
-		 * head-changing releases that correlate with this walk.
-		 */
-		diag_in_drain = 1;
-		diag_drain_cursor = ino;
 		error = ext2_orphan_release(ip);
-		diag_in_drain = 0;
 		vput(vp);
-		if (error == 0) {
-			last_released = ino;
-			if (ino == head_before)
-				head_was_released = 1;
-		} else {
+		if (error != 0) {
 			/*
 			 * The entry is still on the list and still owns
 			 * blocks; releasing the successor would leave a gap
@@ -819,13 +735,6 @@ ext2_orphan_drain(struct ext2mount *ump, const char *context)
 	printf("ext2fs: %s: stopped after %ju orphan(s), head %u%s\n",
 	    context, (uintmax_t)n, head_after,
 	    failed ? " (release failed)" : "");
-	printf("[EXT2-ORPHAN-DRAIN] context=%s entry=%ju fail_ino=%u "
-	    "fail_err=%d fail_next=%u head_before=%u local_ino_at_stop=%u "
-	    "head_after=%u head_changed=%d head_before_released=%d "
-	    "last_released=%u\n",
-	    context, (uintmax_t)n, fail_ino, fail_err, fail_next, head_before,
-	    ino, head_after,
-	    head_before != head_after, head_was_released, last_released);
 }
 
 /*
