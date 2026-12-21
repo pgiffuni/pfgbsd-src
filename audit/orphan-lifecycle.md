@@ -217,17 +217,20 @@ A crash mid-release leaves a state defined by the ordering:
     drain reclaims it: truncate (no-op), detach, vfree — safe, frees
     once.  The IN_ORPHAN_RELEASED clear means inactive/reclaim will
     retry rather than recycle.
-  - after detach (step 5/6) but before vfree (step 7): inode emptied,
-    detached, number still allocated, not listed.  This is the
-    "detached but number not freed" window; reclaim-time last-chance
-    (ext2_reclaim) will release/free it if a vnode is seen, and the
-    next mount drain will NOT see it (detached) — so recovery relies
-    on a vnode being reclaimed or the unmount flush.  (This is the
-    weakest window; the reclaim last-chance and unmount drain-before-
-    flush are the mitigations.  Worth noting as a gap: a detached,
-    not-yet-freed inode with no vnode left could leak its number if
-    nothing recycles it — currently mitigated by reclaim/flush, not
-    by a dedicated sweep.)
+  - after detach (step 5/6) but before vfree (step 7) completes, or if
+    the vnode is discarded before vfree: on-disk slot is zeroed (mode
+    0, dtime 0) and the inode is OFF the list, while its number is
+    still allocated in the bitmap.  This is the G1 window: the number
+    is stranded (allocated but unreachable -- a later ext2_vget gets
+    ESTALE on the zero-mode slot, and the drain will not see it because
+    it is off the list).  The file DATA is already freed (blocks
+    truncated, slot zeroed) in this window; only the inode NUMBER is
+    stranded (space leak), not unrecoverable data.  Recovering it needs
+    a bitmap sweep or a reclaim of a vnode obtainable for that number
+    -- which a normal vget cannot provide (ESTALE).  This is why the
+    review distinguishes "stranded number" from "unrecoverable data".
+    (Mitigations currently: reclaim last-chance if a vnode exists, and
+    unmount drain-before-flush; neither sweeps off-list zeroed slots.)
   - add before inode write: not listed, allocated nlink 0 (fsck).
   - add after inode write before head write: allocated nlink 0 not
     listed (fsck).

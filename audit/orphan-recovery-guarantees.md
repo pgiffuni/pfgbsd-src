@@ -65,13 +65,14 @@ P2. Busy entries may be deferred without being treated as corruption.
     v_usecount>1 skips and continues.  Neither is treated as a
     filesystem error.  Satisfied for classification.
 
-P3. Deferral must not become permanent accidental abandonment.
-    Current: deferred entries remain on the list and are retried next
-    mount/umount.  The known risk is the detached-not-freed window
-    (off the list) and the reclaim "will be lost" path (frees the
-    in-core inode and loses the number if release fails there).  Partial:
-    deferral is resumable while the entry remains listed; the detached
-    window and reclaim-loss path are the exceptions (gaps G1/G2).
+    P3. Deferral must not become permanent accidental abandonment.
+        Current: deferred entries remain on the list and are retried next
+        mount/umount.  The known risks are the detached-not-freed window
+        (off the list; stranded NUMBER, data freed -- G1) and the reclaim
+        last-chance failure path (drops the in-core vnode but does not
+        free the number; on-disk allocation persists unless G1 window --
+        G2).  Partial: deferral is resumable while the entry remains
+        listed; the G1/G2 windows are the exceptions.
 
 P4. A later lifecycle event or recovery attempt must be able to resume
     cleanup.
@@ -86,8 +87,10 @@ C1. A crash during recovery leaves a valid state recoverable again.
     detaches, clears dtime, then frees the number.  Each ordering is
     chosen so a crash leaves either (a) an allocated, listed-but-empty
     inode (reclaimed next time without double-free) or (b) an
-    allocated, detached inode whose number is freed by reclaim/flush.
-    The risky window is detached-but-not-freed with no vnode (G1).
+    allocated, detached inode whose number is freed if reclaim/last-
+    chance sees a vnode for it -- otherwise it can persist as a stranded
+    number (G1, data already freed).  The risky window is
+    detached-but-not-freed with no vnode (G1).
 
 C2. Metadata ordering must not leave an inode simultaneously lost from
     the orphan list and left with resources requiring cleanup.
@@ -114,22 +117,52 @@ Provided by current implementation:
 
 Requires additional work / not guaranteed today:
   - the detached-but-not-freed window (G1): no dedicated sweep; relies
-    on reclaim/flush.
-  - reclaim-time "inode number will be lost" when release fails there
-    (G2): reported, not recovered; the allocation is lost.
+    on reclaim/flush; the stranded item is the inode NUMBER (data
+    already freed), a potential space leak.
+  - reclaim-time last-chance release failure (G2): reclaim drops the
+    in-core vnode but does NOT free the number; the on-disk allocation
+    persists (recoverable unless it reached the G1 zeroed-detached
+    state).  The "will be lost" message is imprecise; not an
+    allocation loss by reclaim itself.
   - release failure stops the walk (does not skip) — acceptable but not
     "continue past a failed entry".
   - add onto an invalid head leaves the inode unlisted (space cost).
 
-Identified gaps (for the prioritized plan; not fixed here):
-  G1. Detached-but-not-freed inode with no remaining vnode: no sweep
-      frees its number; relies on reclaim/flush.  If neither sees it,
-      the number leaks (inode already freed/zeroed though).
-  G2. ext2_reclaim last-chance failure path frees the in-core inode and
-      loses the number ("will be lost") rather than retaining.
-  G3. A release failure stops the drain walk instead of skipping the
-      entry and continuing; chain preserved but progress halts for the
-      mount.
+Identified gaps (for the prioritized plan; not fixed here, and not
+all established as defects -- G1/G2 need the focused review the
+reviewer requested):
+  G1. Detached-but-not-freed window (release after detach/dt-clear,
+      before vfree completes, or vnode discarded before vfree): the
+      on-disk slot is zeroed and the inode is off the orphan list while
+      its NUMBER is still allocated.  The file DATA is already freed
+      (blocks truncated, slot zeroed); only the inode NUMBER is stranded
+      (allocated but unreachable -- a later ext2_vget returns ESTALE on
+      the zero-mode slot, and the drain will not see it as it is off the
+      list).  This is a potential space leak (stranded number), NOT
+      unrecoverable live data.  Recovering it needs a bitmap sweep or a
+      reclaim of a vnode obtainable for that number (normal vget cannot,
+      ESTALE).  Mitigations: reclaim last-chance if a vnode exists, and
+      unmount drain-before-flush; neither sweeps off-list zeroed slots.
+      Severity/justification for any sweep is a separate judgment.
+  G2. ext2_reclaim last-chance failure path: when the last-chance
+      ext2_orphan_release fails, reclaim drops the in-core vnode (does
+      NOT call ext2_vfree and does not free the number).  So the
+      in-core retry vnode is discarded, but the ON-DISK allocation
+      persists: if the failure was before detach, the inode is still
+      listed and the next mount recovers it; if after detach/zeros, it
+      is in the G1 stranded-number window.  "inode number will be lost"
+      is therefore imprecise -- the number is not freed by reclaim and
+      is recoverable unless the inode reached the G1 zeroed-detached
+      state.  Which errors reach this path (truncate non-ENXIO, extattr,
+      slot write, unlink non-ENOENT, dtime write, vfree non-ENOENT) and
+      whether the on-disk allocation stays recoverable need the focused
+      review; the reclaim path itself does not lose the allocation.
+  G3. A release failure (as opposed to a busy/open skip) stops the drain
+      walk rather than skipping the entry and continuing.  Preserving
+      the chain is prioritized over one-pass progress; continuing past a
+      failed release is not automatically safe if the failure affects a
+      predecessor or the splice.  This is a deliberate choice, not
+      necessarily a defect -- flagging for the plan, not fixing.
 
 None of these are classified as bugs requiring a fix by this document;
 they are stated as current gaps/limits against the guarantees.
