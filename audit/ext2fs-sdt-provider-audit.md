@@ -213,3 +213,31 @@ new probes are not registering for a probe-specific reason (needs the
 build output / a minimal repro).
 
 No production code change.
+
+## Addendum 4: FreeBSD PR 195222 (SDT probes must be anchored) — relevant caveat
+
+Bug 195222 ("dtrace kernel sdt probes must always be anchored", open):
+an SDT probe with an EMPTY function name is treated by DTrace as
+UNANCHORED (DTRACE_ANCHORED() checks whether the probe is tied to a
+function), which can cause incorrect behavior (e.g., bogus stack() frame).
+My probes use the form `SDT_PROBE_DEFINE2(ext2fs, , inode, inode_alloc, ...)`
+i.e. EMPTY module and function fields (the correlator is the 3rd field).
+The pre-existing probes phо sees (e.g. `ext2fs, , alloc, trace`) ALSO use
+the empty-function form, so this is NOT why the new ones are invisible --
+it applies equally to the visible ones.  But it IS a real caveat for the
+new probes: they are "unanchored" per that bug, and if any consumer uses
+stack()/backtrace on them, frames could be wrong.
+
+Implication / options (do not change now; audit note):
+- The new probes inherit the empty-function/unanchored classification.
+- If we keep them, either accept the anchoring caveat (they are state
+  transition probes, likely not used with stack()), or fill in a function
+  name (e.g. the containing function) so they are anchored -- which would
+  change the probe identifier/listing and needs care not to break the
+  naming convention and the offline parser/test.
+- Bug 195222 is about the DTrace implementation anchoring; it does not
+  explain why the new probes are absent from dtrace -l (pre-existing
+  probes share the same empty-function form and DO appear).
+
+This is a caveat/design note, not the cause of the non-visibility (that
+remains the build/loaded-module question from the prior addenda).
