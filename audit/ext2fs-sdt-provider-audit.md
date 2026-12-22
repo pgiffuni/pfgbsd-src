@@ -241,3 +241,38 @@ Implication / options (do not change now; audit note):
 
 This is a caveat/design note, not the cause of the non-visibility (that
 remains the build/loaded-module question from the prior addenda).
+
+## Addendum 5: Solaris SDT guide (Oracle doc gkzie) -- naming/anchor conventions
+
+Reference: Oracle Solaris 11.2 DTrace Guide, "Creating SDT Probes"
+(https://docs.oracle.com/cd/E36784_01/html/E36846/gkzie.html).  Points
+relevant to our provider:
+
+- Probe naming: "If the name contains any two consecutive underbars (_),
+  the probe name converts the consecutive underbars to a single dash (-)."
+  So a C identifier with single underscores (our inode_alloc, orphan_add,
+  etc.) keeps that name; a double underscore would become a dash.  Our
+  underscore probe names are consistent with the SDT naming convention
+  (single underscores stay; the __->- transformation only applies to
+  double underscores).
+- Module/function: "The module name and function name of an SDT-based
+  probe corresponds to the kernel module and function of the probe."  DTrace
+  includes module+function in the probe tuple.  Our probes pass EMPTY
+  module/function (ext2fs, , inode, inode_alloc) -- the same form as the
+  pre-existing ext2fs probes -- so they inherit the PR 195222 empty-function
+  (unanchored) caveat noted above, and the "function" is empty for all of
+  them.  Filling in a real function would anchor them (per PR 195222) but
+  changes the probe identity/listing.
+- Listing: "You can use the command `dtrace -l -P sdt -m module` to list
+  the probes you have installed and the full names."  Useful for phо to
+  confirm the provider/module and full probe names once SDT is compiling
+  into the module.
+- Disabled-probe effect: SDT probes cost a few NOPs when disabled, so
+  keeping them is acceptable performance-wise (supports retaining the
+  permanent SDT probes, removing only the temporary printf diagnostics).
+
+This doc does not explain why the new probes are absent from dtrace -l
+(the same empty-function/module form as the pre-existing ones that DO
+appear); it clarifies naming/anchoring conventions and the listing
+command.  The build/loaded-module question for the absent probes remains
+the open item.
