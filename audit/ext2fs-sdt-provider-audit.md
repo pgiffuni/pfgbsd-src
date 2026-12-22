@@ -279,3 +279,27 @@ This doc does not explain why the new probes are absent from dtrace -l
 appear); it clarifies naming/anchoring conventions and the listing
 command.  The build/loaded-module question for the absent probes remains
 the open item.
+
+## Addendum 6: Anchoring done, but NOT the cause of non-visibility
+
+Anchoring is complete (commits a45b49fc240 and c3cb6e49ba6): all new
+inode/orphan probes now pass real module/function values
+(ext2fs, ext2fs, <containing function>, <probe name>), so they are no
+longer empty-function/unanchored per PR 195222.  This does not change the
+fact that they do not appear in `dtrace -l` for the currently loaded
+module.
+
+PR 195222 concerns the DTrace implementation anchoring probes (the
+empty-function/unanchored classification).  It is NOT the reason the new
+probes are invisible: the pre-existing ext2fs probes (same empty
+module/function form) DO appear, and our anchors now match that form's
+behavior while fixing the unanchored classification.
+
+The absence of the new probes is attributable to the build/loaded-module
+question from the prior addenda: either (a) the module was built without
+KDTRACE_HOOKS (zero sdt symbols per phо nm) or (b) a stale module is
+still loaded and the fresh module cannot be loaded ("module already
+loaded or in kernel").  Decisive test (pho): unload the fresh .ko, reload,
+then `nm | grep sdt_` and `dtrace -l -P ext2fs`.  Anchoring has been
+addressed; the build/load discriminator remains the open item.
+
