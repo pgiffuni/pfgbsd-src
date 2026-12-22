@@ -293,7 +293,12 @@ PR 195222 concerns the DTrace implementation anchoring probes (the
 empty-function/unanchored classification).  It is NOT the reason the new
 probes are invisible: the pre-existing ext2fs probes (same empty
 module/function form) DO appear, and our anchors now match that form's
-behavior while fixing the unanchored classification.
+behavior while fixing the unanchored classification.  Concretely, ALL
+pre-existing ext2fs probes are themselves unanchored (they pass empty
+module/function, e.g. alloc/trace, vfsops/trace, vnops/trace, lookup/trace,
+trace/csum, trace/hash, trace/inode_cnv, trace/extattr, trace/extents),
+so the visible probes are unanchored -- unanchored-ness does not prevent
+listing/visibility, and anchoring is not the differentiator.
 
 The absence of the new probes is attributable to the build/loaded-module
 question from the prior addenda: either (a) the module was built without
