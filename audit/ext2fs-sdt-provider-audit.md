@@ -183,3 +183,33 @@ KERN_OPTS, e.g.
 If the fresh .ko STILL shows no sdt_* symbols after KERN_OPTS="... MKDTRACE_HOOKS",
 then SDT is not being enabled for the module build and that is the issue to
 chase (kernel/module build config), not the probe source.
+
+## Addendum 3: pre-existing probes visible but new ones not, with DTrace on
+
+phо's `dtrace -l -P ext2fs` shows the PRE-EXISTING probes (alloc/trace/
+lookup/vfsops/vnops) but not the new inode/orphan ones, with DTrace on and
+a clean build.  Key fact: the pre-existing probes (ext2_reallocblks_*,
+ext2_cg_validate_error, etc.) and the new probes (inode_alloc, orphan_add,
+...) live in the SAME module .c files (ext2_alloc.c, ext2_vfsops.c,
+ext2_orphan.c).  So if the LOADED module had SDT enabled and were the
+fresh build, the new probes would appear too.  The /boot/modules/ext2fs.ko
+nm'd earlier showed ZERO sdt symbols -- so that .ko is SDT-disabled and is
+likely NOT the loaded one (or the loaded one is an older build without the
+new probes).
+
+Most likely explanation: phо rebuilt the .ko but did not actually replace
+the LOADED module (an earlier kldload failed with "module already loaded"),
+so the running module is an older build that has the pre-existing probes
+but not the new inode/orphan ones.  Verify and fix:
+  kldstat | grep ext2fs                 # what's loaded, from where
+  # unload the old, load the fresh, then verify the fresh has sdt symbols:
+  sudo kldunload ext2fs
+  sudo kldload /usr/src/sys/modules/ext2fs/ext2fs.ko
+  sudo dtrace -l -P ext2fs | grep -cE 'inode_alloc|orphan_add'   # expect >0
+  # and nm the loaded/fresh .ko for sdt_ + new probe symbols
+If after a true unload+load of the fresh .ko the new probes STILL don't
+appear while pre-existing do, and the fresh .ko has sdt symbols, then the
+new probes are not registering for a probe-specific reason (needs the
+build output / a minimal repro).
+
+No production code change.
