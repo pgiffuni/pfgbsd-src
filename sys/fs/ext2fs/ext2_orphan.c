@@ -397,6 +397,33 @@ ext2_orphan_unlink(struct inode *ip, uint32_t next)
 }
 
 /*
+ * Whether the inode bitmap still marks the given inode number allocated.
+ * Same result as ext2_inode_bitmap_allocated() but keyed on (mp, ino)
+ * so it can be used before a vnode exists (e.g. ext2_fhtovp() stale-handle
+ * pre-screen).  Returns 1 if allocated, 0 if free, -1 on read error.
+ */
+int
+ext2_inode_bitmap_allocated_ino(struct mount *mp, ino_t ino)
+{
+	struct m_ext2fs *fs = VFSTOEXT2(mp)->um_e2fs;
+	struct ext2mount *ump = VFSTOEXT2(mp);
+	struct buf *bp;
+	int cg, error;
+
+	if (fs == NULL || ino == 0 || ino > fs->e2fs_gcount * fs->e2fs_ipg)
+		return (-1);
+	cg = ino_to_cg(fs, ino);
+	error = bread(ump->um_devvp,
+	    fsbtodb(fs, e2fs_gd_get_i_bitmap(&fs->e2fs_gd[cg])),
+	    (int)fs->e2fs_bsize, NOCRED, &bp);
+	if (error != 0)
+		return (-1);
+	error = !isclr((char *)bp->b_data, (ino - 1) % fs->e2fs_ipg);
+	brelse(bp);
+	return (error);
+}
+
+/*
  * Whether the inode bitmap still marks this inode allocated.
  * Returns 1 if allocated, 0 if free, -1 on read error.  A
  * zero-mode inode reached through ext2_vget (ESTALE) normally has
