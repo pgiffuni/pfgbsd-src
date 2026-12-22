@@ -42,19 +42,36 @@ and origin and ancestors of HEAD).  ext2_alloc.c/ext2_inode.c/
 ext2_orphan.c are all module Makefile objects and the DEFINEs/firings are
 present and unconditional at HEAD.
 
-So the cause is the module build configuration, evidenced by `nm
-/boot/modules/ext2fs.ko` showing **zero SDT symbols** (no `sdt_*`,
-`__start_set_sdt*`, `__sdt_used`) -- i.e., SDT hooks were not enabled
-when phо built the module, so every `SDT_PROBE*`/`SDT_PROBE_DEFINE*`
-expanded to nothing (new and pre-existing in that .ko).  SDT probes in
-a module require the module build to have `KDTRACE_HOOKS` defined (a
-kernel config option).  (phо's `dtrace -l` showing pre-existing probes
-is likely from a different/stale .ko than the one nm'd here; the .ko
-nm'd has none.)  The fix is build configuration: build the ext2fs
-module WITH SDT/KDTRACE_HOOKS enabled (matching the SDT-enabled kernel
-config), clean-rebuild it, and verify the .ko now contains `sdt_*` /
-`__start_set_sdt*` symbols and the new probes appear in
-`dtrace -l -P ext2fs`.  Only the MODULE needs rebuilding, not the kernel.
+So the earlier "zero sdt symbols / KDTRACE_HOOKS" reading was likely a
+stale or different .ko than the loaded one (phо sees the pre-existing
+probes with DTrace on, and `KDTRACE_HOOKS=1 make` changed nothing).  The
+live evidence is: DTrace is on, the pre-existing module probes appear, and
+phо rebuilds from the latest branch (whose source has the new DEFINEs/
+firings/provider) -- yet the new inode/orphan probes do not appear.  That
+points to something specific to the new probes (or the objects they are
+in) not being compiled/registered, not a global SDT disable.  Leading
+hypotheses to discriminate on phо (only the MODULE needs rebuilding, not
+the kernel):
+  (a) the loaded /boot/modules/ext2fs.ko is not the freshly rebuilt one
+      (stale .ko loaded), OR the incremental build did not recompile
+      ext2_alloc.o/ext2_inode.o/ext2_orphan.o.  Check the .ko timestamp
+      and that a clean rebuild was done; nm the LOADED .ko for sdt_
+      symbols and the new probe names.
+  (b) a build/compile issue specific to the new probe declarations or
+      firings (e.g., an argument-type or macro expansion problem in those
+      lines) that still links the module with the pre-existing probes but
+      drops the new ones.  The source is correct and logically compiles,
+      but this has not been built with the FreeBSD toolchain here.
+  (c) phо's /usr/src is not the exact tree with the new commits even though
+      the DEFINEs grep showed them (verify the build SHA and that the
+      objects are rebuilt from it).
+Discriminators on phо: nm the LOADED .ko for `sdt_*`/`__start_set_sdt*`
+and for `inode_alloc`/`orphan_add` probe symbols; if the loaded .ko lacks
+sdt symbols but dtrace shows pre-existing probes, the nm'd file != loaded
+file (reload the fresh .ko).  If the loaded .ko has sdt symbols and the
+pre-existing probes but not the new ones, the new probe objects were not
+compiled/registered -- clean-rebuild and check the build output for the
+ext2_alloc/inode/orphan objects.
 
 This is a build/link configuration issue, not a probe/declaration defect
 and not the aarch64-GCC disable (clang is in use).  phо's HEAD
