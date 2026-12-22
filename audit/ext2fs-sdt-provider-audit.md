@@ -122,3 +122,28 @@ not the SDT probes, and are retained for archived consoles.
   commits, not the aarch64-GCC disable (clang is in use) and not a probe
   defect.
 - Optional: add the provider documentation noted in section 3.
+
+## Addendum (2026-12-22): clean build, DTrace on, pre-existing probes visible
+
+phо confirmed a clean module build, DTrace on, and that the pre-existing
+probes (in the SAME files as the new ones, e.g. ext2_alloc.c has both the
+upstream alloc probes and the new inode probes) still appear, but the new
+inode/orphan probes do not.  Source re-audited: every probe has exactly one
+SDT_PROBE_DEFINE and the firings' arities match their DEFINEs
+(inode_alloc 2/2, inode_free 1/1, reclaim 2/2, truncate_failed 2/2,
+orphan_add/unlink/release/release_failed/drain_stop 3/3), no duplicate
+definitions, stable args.  So there is no evident source/arity defect.
+
+That makes the leading hypothesis a build/load issue specific to the new
+probe objects or the loaded module, not the source: the loaded
+/boot/modules/ext2fs.ko may be stale relative to the clean build, or the
+new objects were not included in the linked module.  The decisive test on
+phо: nm the LOADED /boot/modules/ext2fs.ko for the new probe symbols
+(sdt_..._inode_alloc / orphan_add) and for __start_set_sdt*; confirm the
+.ko timestamp matches the clean build and that kldload loaded that .ko.
+If the loaded .ko lacks the new symbols but has the pre-existing ones, the
+clean build did not link the new probe objects (or a stale .ko is loaded);
+if it has them but dtrace -l omits them, it is provider/linker registration.
+Only the MODULE needs rebuilding, not the kernel.
+
+No production code change; no source defect found.
