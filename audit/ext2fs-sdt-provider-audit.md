@@ -32,30 +32,36 @@ declared once.  The implementation is correct and complete.
 
 2. Why pho does not see the new probes (corrected)
 -------------------------------------------------
-phо's machine (sai) is aarch64 but uses **clang** (clang 19.1.7), so the
+phо's machine (sai) is aarch64 with **clang** (clang 19.1.7), so the
 aarch64 GCC disable in 5a02f004fba (`!__clang__ && KLD_MODULE &&
-__aarch64__`) does NOT apply — clang would enable the probes.  So the
-cause is not the GCC/aarch64 disable.
+__aarch64__`) does NOT apply — clang would enable the probes.  And phо
+rebuilds the ext2fs module from the latest ext2-softupdates branch, which
+contains the SDT commits (016236e9b1e adds the provider; 40786ee2606
+renames to the underscore probe names; both are on ext2-softupdates local
+and origin and ancestors of HEAD).  ext2_alloc.c/ext2_inode.c/
+ext2_orphan.c are all module Makefile objects and the DEFINEs/firings are
+present and unconditional at HEAD.
 
-The pre-existing probes pho sees (`alloc`, `trace`, `lookup`, `vfsops`,
-`vnops` correlators) are **upstream FreeBSD** probes present in pristine
-main.  The new `inode`/`orphan` probes (inode_alloc/inode_free/reclaim/
-truncate_failed/orphan_add/unlink/release/release_failed/drain_stop)
-exist ONLY in my branch (added by 016236e9b1e "add narrow SDT provider"
-and 40786ee2606 "fix SDT probe identifiers"); grep confirms none of those
-probe names are in pristine main.  ext2_alloc.c/ext2_inode.c/
-ext2_orphan.c are all in the module Makefile, and 016236e9b1e is an
-ancestor of HEAD, so a FRESH build of this branch would include the new
-probes alongside the pre-existing ones in the same files.
+So the cause is one of:
+  (a) incremental build staleness -- the three .o files were not
+      recompiled after the SDT commits; a clean module build
+      (`make clean` then `make` in sys/modules/ext2fs, or remove the
+      .o) is needed.  The module only needs rebuilding, NOT the kernel.
+  (b) phо's build tree/commit does not actually contain 40786ee2606
+      (the commit that adds the underscore DEFINEs) -- verify the SHA
+      being built and that /usr/src has the DEFINEs; the pre-existing
+      probes (upstream) appear regardless, which is why only the new
+      inode/orphan ones are missing.
+  (c) a build issue specific to those files under the toolchain that
+      drops the probes while still loading the module (not reproducible
+      here; the source is correct and compiles logically).
 
-Therefore phо is most likely building from a tree/commit that predates
-the SDT-provider commits (016236e9b1e / 40786ee2606), or not rebuilding
-the module after they were added -- the loaded /boot/modules/ext2fs.ko
-or /usr/src lacks the new DEFINEs.  This is a build/refresh issue, not a
-probe/declaration defect and not the aarch64-GCC disable (clang is in
-use).  To confirm: on phо, check that /usr/src/sys/fs/ext2fs/ext2_orphan.c
-contains the SDT_PROBE_DEFINE3(... orphan ...) lines and that the module
-was rebuilt (rebuild ext2fs and re-run dtrace -l -P ext2fs).
+This is a build/refresh issue, not a probe/declaration defect and not
+the aarch64-GCC disable (clang is in use).  To confirm: on phо, check
+that /usr/src/sys/fs/ext2fs/ext2_orphan.c contains the
+SDT_PROBE_DEFINE3(... orphan ...) lines, do a clean module rebuild, and
+re-run dtrace -l -P ext2fs.  Only the module needs rebuilding (the
+kernel already has SDT support, as the pre-existing module probes show).
 
 3. Documentation gap
 --------------------
