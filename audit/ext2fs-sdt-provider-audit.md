@@ -147,3 +147,39 @@ if it has them but dtrace -l omits them, it is provider/linker registration.
 Only the MODULE needs rebuilding, not the kernel.
 
 No production code change; no source defect found.
+
+## Addendum 2 (nm-verified root cause and the correct build invocation)
+
+phо's `nm /boot/modules/ext2fs.ko` shows **zero SDT symbols** (no `sdt_*`,
+`__start_set_sdt*`, `__sdt_used`) while the module DOES contain the new
+code (`ext2_orphan_add`, `ext2_orphan_release`, `ext2_reclaim`,
+`ext2_inode_bitmap_allocated`, `ext2_dep_defer`, ...).  That means the
+module was built with SDT instrumentation compiled OUT: in
+sys/sys/sdt.h, `#ifndef KDTRACE_HOOKS` turns `SDT_PROVIDER_DEFINE/DECLARE`
+and `__SDT_PROBE` into no-ops, so every `SDT_PROBE*`/`SDT_PROBE_DEFINE*`
+expanded to nothing -- zero `sdt_*` symbols.  This is not the aarch64-GCC
+disable (phо uses clang) and not a source/stale-build issue (the .ko has
+the new code, just no SDT symbols).
+
+SDT probes in a loadable module require `KDTRACE_HOOKS` defined for the
+module build.  The modules build gates this on `${KERN_OPTS:MKDTRACE_HOOKS}`
+(sys/modules/Makefile:460) -- the token `MKDTRACE_HOOKS` must be present
+in the `KERN_OPTS` make variable (options in KERN_OPTS carry the `M`
+prefix).  `KDTRACE_HOOKS=1 make` does NOT work, because the makefile tests
+`${KERN_OPTS:MKDTRACE_HOOKS}`, not a `KDTRACE_HOOKS` variable.  (phо's
+dtrace -l showing pre-existing probes is likely a different/stale loaded
+.ko than the one nm'd; the /boot/modules/ext2fs.ko nm'd has no SDT symbols.)
+
+Fix (module only, not the kernel): build with SDT hooks enabled via
+KERN_OPTS, e.g.
+  cd /usr/src/sys/modules/ext2fs
+  sudo make clean
+  sudo make KERN_OPTS="... MKDTRACE_HOOKS ..."   # token MKDTRACE_HOOKS
+  # or add `options KDTRACE_HOOKS` to the kernel config used for the build
+  nm ext2fs.ko | grep -iE 'sdt_|__start_set_sdt'   # should now show sdt_*
+  sudo kldunload /boot/modules/ext2fs.ko
+  sudo kldload /usr/src/sys/modules/ext2fs/ext2fs.ko
+  sudo dtrace -l -P ext2fs | grep -E 'inode_alloc|orphan_add|...'
+If the fresh .ko STILL shows no sdt_* symbols after KERN_OPTS="... MKDTRACE_HOOKS",
+then SDT is not being enabled for the module build and that is the issue to
+chase (kernel/module build config), not the probe source.
