@@ -308,3 +308,26 @@ loaded or in kernel").  Decisive test (pho): unload the fresh .ko, reload,
 then `nm | grep sdt_` and `dtrace -l -P ext2fs`.  Anchoring has been
 addressed; the build/load discriminator remains the open item.
 
+## Addendum 7: Anchored probes now visible (build/load discriminator resolved)
+
+After rebuilding the kernel (with KDTRACE_HOOKS applied, i.e. the fresh
+.ko built with the probes and loaded), `dtrace -l -P ext2fs` shows all 9
+new anchored probes with correct module/function:
+
+  73838 ext2fs ext2fs   ext2_valloc     inode_alloc
+  73839 ext2fs ext2fs   ext2_vfree      inode_free
+  73846 ext2fs ext2fs   ext2_reclaim    reclaim
+  73847 ext2fs ext2fs   ext2_truncate   truncate_failed
+  73852 ext2fs ext2fs   ext2_orphan_add     orphan_add
+  73853 ext2fs ext2fs   ext2_orphan_unlink  orphan_unlink
+  73854 ext2fs ext2fs   ext2_orphan_release orphan_release
+  73855 ext2fs ext2fs   ext2_orphan_release orphan_release_failed
+  73856 ext2fs ext2fs   ext2_orphan_drain    orphan_drain_stop
+
+Source DEFINEs match these (module ext2fs, func = containing function).
+This closes the build/loaded-module discriminator: the new probes are
+visible once the module is rebuilt with KDTRACE_HOOKS and loaded (the
+prior zero-sdt-symbols / stale-loaded module causes are gone).  Anchoring
+(PR 195222) was not the differentiator; the pre-existing probes were
+already visible while unanchored.
+
