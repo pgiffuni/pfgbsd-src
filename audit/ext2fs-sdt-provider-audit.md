@@ -30,23 +30,32 @@ per abort stage; orphan_drain_stop on early stop).  Arguments are
 stable (ino_t, not pointers).  No duplicate definitions; each probe
 declared once.  The implementation is correct and complete.
 
-2. Why pho (aarch64/GCC) does not see them
------------------------------------------
-Commit 5a02f004fba ("sdt: Disable SDT probes in kernel modules for GCC
-on aarch64", sys/sys/sdt.h) makes __SDT_PROBE expand to nothing when:
-    !defined(__clang__) && defined(KLD_MODULE) && defined(__aarch64__)
-I.e., GCC-compiled kernel modules on arm64.  pho/sai is arm64; if the
-ext2fs module is built with GCC (the default compiler on some setups),
-all module SDT probes -- including the pre-existing alloc/trace ones
-and the new inode/orphan ones -- are compiled out.  (Some probes do
-appear on pho's listing, so the build may use clang for those objects
-or a mix; but the inode/orphan ones are absent, consistent with the
-GCC/arm64 module disable for the objects where it applies.)
+2. Why pho does not see the new probes (corrected)
+-------------------------------------------------
+phо's machine (sai) is aarch64 but uses **clang** (clang 19.1.7), so the
+aarch64 GCC disable in 5a02f004fba (`!__clang__ && KLD_MODULE &&
+__aarch64__`) does NOT apply — clang would enable the probes.  So the
+cause is not the GCC/aarch64 disable.
 
-To see the new probes on pho: build the ext2fs module with clang
-(CC=clang ... make), or run on an amd64/GCC or clang-capable target
-where the disable does not apply.  This is a build-toolchain issue,
-not a probe/declaration defect.
+The pre-existing probes pho sees (`alloc`, `trace`, `lookup`, `vfsops`,
+`vnops` correlators) are **upstream FreeBSD** probes present in pristine
+main.  The new `inode`/`orphan` probes (inode_alloc/inode_free/reclaim/
+truncate_failed/orphan_add/unlink/release/release_failed/drain_stop)
+exist ONLY in my branch (added by 016236e9b1e "add narrow SDT provider"
+and 40786ee2606 "fix SDT probe identifiers"); grep confirms none of those
+probe names are in pristine main.  ext2_alloc.c/ext2_inode.c/
+ext2_orphan.c are all in the module Makefile, and 016236e9b1e is an
+ancestor of HEAD, so a FRESH build of this branch would include the new
+probes alongside the pre-existing ones in the same files.
+
+Therefore phо is most likely building from a tree/commit that predates
+the SDT-provider commits (016236e9b1e / 40786ee2606), or not rebuilding
+the module after they were added -- the loaded /boot/modules/ext2fs.ko
+or /usr/src lacks the new DEFINEs.  This is a build/refresh issue, not a
+probe/declaration defect and not the aarch64-GCC disable (clang is in
+use).  To confirm: on phо, check that /usr/src/sys/fs/ext2fs/ext2_orphan.c
+contains the SDT_PROBE_DEFINE3(... orphan ...) lines and that the module
+was rebuilt (rebuild ext2fs and re-run dtrace -l -P ext2fs).
 
 3. Documentation gap
 --------------------
@@ -69,7 +78,10 @@ not the SDT probes, and are retained for archived consoles.
 
 5. What remains
 ---------------
-- Confirm on pho whether the module is GCC or clang; if GCC on aarch64,
-  rebuild with clang (or accept that module SDT is unavailable there)
-  to observe the inode/orphan probes.
+- The new probes are correctly implemented and present in the branch; they
+  will appear once phо builds the module from a tree containing
+  016236e9b1e/40786ee2606 (or rebuilds the existing module).  The likely
+  cause of phо not seeing them is that phо's build/source predates those
+  commits, not the aarch64-GCC disable (clang is in use) and not a probe
+  defect.
 - Optional: add the provider documentation noted in section 3.
