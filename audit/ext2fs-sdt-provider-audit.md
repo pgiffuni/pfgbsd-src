@@ -42,22 +42,22 @@ and origin and ancestors of HEAD).  ext2_alloc.c/ext2_inode.c/
 ext2_orphan.c are all module Makefile objects and the DEFINEs/firings are
 present and unconditional at HEAD.
 
-So the cause is one of:
-  (a) incremental build staleness -- the three .o files were not
-      recompiled after the SDT commits; a clean module build
-      (`make clean` then `make` in sys/modules/ext2fs, or remove the
-      .o) is needed.  The module only needs rebuilding, NOT the kernel.
-  (b) phо's build tree/commit does not actually contain 40786ee2606
-      (the commit that adds the underscore DEFINEs) -- verify the SHA
-      being built and that /usr/src has the DEFINEs; the pre-existing
-      probes (upstream) appear regardless, which is why only the new
-      inode/orphan ones are missing.
-  (c) a build issue specific to those files under the toolchain that
-      drops the probes while still loading the module (not reproducible
-      here; the source is correct and compiles logically).
+So the cause is the module build configuration, evidenced by `nm
+/boot/modules/ext2fs.ko` showing **zero SDT symbols** (no `sdt_*`,
+`__start_set_sdt*`, `__sdt_used`) -- i.e., SDT hooks were not enabled
+when phо built the module, so every `SDT_PROBE*`/`SDT_PROBE_DEFINE*`
+expanded to nothing (new and pre-existing in that .ko).  SDT probes in
+a module require the module build to have `KDTRACE_HOOKS` defined (a
+kernel config option).  (phо's `dtrace -l` showing pre-existing probes
+is likely from a different/stale .ko than the one nm'd here; the .ko
+nm'd has none.)  The fix is build configuration: build the ext2fs
+module WITH SDT/KDTRACE_HOOKS enabled (matching the SDT-enabled kernel
+config), clean-rebuild it, and verify the .ko now contains `sdt_*` /
+`__start_set_sdt*` symbols and the new probes appear in
+`dtrace -l -P ext2fs`.  Only the MODULE needs rebuilding, not the kernel.
 
-This is a build/refresh issue, not a probe/declaration defect and not
-the aarch64-GCC disable (clang is in use).  Importantly, pho's HEAD
+This is a build/link configuration issue, not a probe/declaration defect
+and not the aarch64-GCC disable (clang is in use).  phо's HEAD
 856bf220165 already contains the complete source for the new probes:
 ext2_orphan.c has the 5 SDT_PROBE_DEFINE3(...orphan...) and 10 orphan
 firings; ext2_alloc.c/ext2_inode.c have the inode_*/reclaim/
