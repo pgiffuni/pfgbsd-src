@@ -57,11 +57,25 @@ So the cause is one of:
       here; the source is correct and compiles logically).
 
 This is a build/refresh issue, not a probe/declaration defect and not
-the aarch64-GCC disable (clang is in use).  To confirm: on phо, check
-that /usr/src/sys/fs/ext2fs/ext2_orphan.c contains the
-SDT_PROBE_DEFINE3(... orphan ...) lines, do a clean module rebuild, and
-re-run dtrace -l -P ext2fs.  Only the module needs rebuilding (the
-kernel already has SDT support, as the pre-existing module probes show).
+the aarch64-GCC disable (clang is in use).  Importantly, pho's HEAD
+856bf220165 already contains the complete source for the new probes:
+ext2_orphan.c has the 5 SDT_PROBE_DEFINE3(...orphan...) and 10 orphan
+firings; ext2_alloc.c/ext2_inode.c have the inode_*/reclaim/
+truncate_failed DEFINEs; and SDT_PROVIDER_DEFINE(ext2fs) is in
+ext2_alloc.c.  So this is not a source gap on phо's side either -- it is
+build/link staleness or a stale loaded module, since phо rebuilds from a
+tree that has the definitions.
+
+To confirm on phо (only the MODULE needs rebuilding, not the kernel --
+the kernel already has SDT support, as the pre-existing module probes
+show): (1) the source has the DEFINEs (verified); (2) do a CLEAN module
+rebuild (`make clean` then `make` in sys/modules/ext2fs, or remove the
+ext2_alloc.o/ext2_inode.o/ext2_orphan.o) in case an incremental build
+did not recompile them; (3) verify the fresh .ko actually contains the
+probe symbols (`nm`/`strings` for sdt_..._inode_alloc / orphan_add) --
+absent means the objects weren't rebuilt, present-but-not-listed means
+a provider/linker registration issue; (4) kldload the fresh .ko (not a
+stale /boot/modules/ext2fs.ko) and re-run dtrace -l -P ext2fs.
 
 3. Documentation gap
 --------------------
