@@ -257,12 +257,15 @@ relevant to our provider:
   double underscores).
 - Module/function: "The module name and function name of an SDT-based
   probe corresponds to the kernel module and function of the probe."  DTrace
-  includes module+function in the probe tuple.  Our probes pass EMPTY
-  module/function (ext2fs, , inode, inode_alloc) -- the same form as the
-  pre-existing ext2fs probes -- so they inherit the PR 195222 empty-function
-  (unanchored) caveat noted above, and the "function" is empty for all of
-  them.  Filling in a real function would anchor them (per PR 195222) but
-  changes the probe identity/listing.
+  includes module+function in the probe tuple.  Our probes now pass real
+  module/function values (ext2fs, ext2fs, <containing function>, <probe
+  name>), e.g. inode_alloc -> (ext2fs, ext2fs, ext2_valloc, inode_alloc),
+  anchoring them per PR 195222 (no longer empty-function/unanchored).  The
+  probe symbol becomes sdt_ext2fs_ext2fs_<func>_<name> and the dtrace
+  tuple shows module ext2fs / function <func>.  (Earlier versions used the
+  empty-function form, same as the pre-existing ext2fs probes, inheriting
+  the PR 195222 unanchored caveat; that is now resolved by filling in the
+  real containing function.)
 - Listing: "You can use the command `dtrace -l -P sdt -m module` to list
   the probes you have installed and the full names."  Useful for phо to
   confirm the provider/module and full probe names once SDT is compiling

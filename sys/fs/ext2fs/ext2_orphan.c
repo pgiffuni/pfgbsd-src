@@ -100,15 +100,15 @@ SDT_PROVIDER_DECLARE(ext2fs);
  *  the vnode ever being reclaimed, or reclaimed without a clean
  *  release, so consumers must not infer one from another.
  */
-SDT_PROBE_DEFINE3(ext2fs, , orphan, orphan_add,
+SDT_PROBE_DEFINE3(ext2fs, ext2fs, ext2_orphan_add, orphan_add,
     "ino_t", "uint32_t", "uint32_t");
-SDT_PROBE_DEFINE3(ext2fs, , orphan, orphan_unlink,
+SDT_PROBE_DEFINE3(ext2fs, ext2fs, ext2_orphan_unlink, orphan_unlink,
     "ino_t", "uint32_t", "uint32_t");
-SDT_PROBE_DEFINE3(ext2fs, , orphan, orphan_release,
+SDT_PROBE_DEFINE3(ext2fs, ext2fs, ext2_orphan_release, orphan_release,
     "ino_t", "uint32_t", "uint16_t");
-SDT_PROBE_DEFINE3(ext2fs, , orphan, orphan_release_failed,
+SDT_PROBE_DEFINE3(ext2fs, ext2fs, ext2_orphan_release, orphan_release_failed,
     "ino_t", "int", "uint32_t");
-SDT_PROBE_DEFINE3(ext2fs, , orphan, orphan_drain_stop,
+SDT_PROBE_DEFINE3(ext2fs, ext2fs, ext2_orphan_drain, orphan_drain_stop,
     "ino_t", "int", "uint32_t");
 
 /*
@@ -211,7 +211,7 @@ ext2_orphan_add(struct inode *ip)
 
 	error = ext2_sbupdate(ump, MNT_WAIT);
 	EXT2_CRASH(EXT2_CRASH_AFTER_ORPHAN_ADD);
-	SDT_PROBE3(ext2fs, , orphan, orphan_add,
+	SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_add, orphan_add,
 	    ip->i_number, prev, ip->i_number);
 	return (error);
 }
@@ -299,7 +299,7 @@ ext2_orphan_unlink(struct inode *ip, uint32_t next)
 		ip->i_flag &= ~IN_ORPHAN_UNLINK;
 		error = ext2_sbupdate(ump, MNT_WAIT);
 		if (error == 0)
-			SDT_PROBE3(ext2fs, , orphan, orphan_unlink,
+			SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_unlink, orphan_unlink,
 			    ip->i_number, next, 0);
 		return (error);
 	}
@@ -340,7 +340,7 @@ ext2_orphan_unlink(struct inode *ip, uint32_t next)
 			pip->i_flag |= IN_CHANGE;
 			error = ext2_update(pvp, 1);
 			if (error == 0)
-				SDT_PROBE3(ext2fs, , orphan, orphan_unlink,
+				SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_unlink, orphan_unlink,
 				    ip->i_number, nxt, next);
 			break;
 		}
@@ -499,7 +499,7 @@ ext2_orphan_release(struct inode *ip)
 		    "will leak\n", fs->e2fs_fsmnt,
 		    (uintmax_t)ip->i_number);
 	} else if (error) {
-		SDT_PROBE3(ext2fs, , orphan, orphan_release_failed,
+		SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_release, orphan_release_failed,
 		    ip->i_number, error, 1);	/* truncate */
 		return (error);
 	}
@@ -535,7 +535,7 @@ ext2_orphan_release(struct inode *ip)
 	 */
 	error = ext2_update(vp, 1);
 	if (error) {
-		SDT_PROBE3(ext2fs, , orphan, orphan_release_failed,
+		SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_release, orphan_release_failed,
 		    ip->i_number, error, 2);	/* slot update */
 		return (error);
 	}
@@ -554,7 +554,7 @@ ext2_orphan_release(struct inode *ip)
 	error = ext2_orphan_unlink(ip, next);
 	EXT2_CRASH(EXT2_CRASH_IN_ORPHAN_REMOVE);
 	if (error != 0 && error != ENOENT) {
-		SDT_PROBE3(ext2fs, , orphan, orphan_release_failed,
+		SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_release, orphan_release_failed,
 		    ip->i_number, error, 3);	/* chain unlink */
 		return (error);
 	}
@@ -563,7 +563,7 @@ ext2_orphan_release(struct inode *ip)
 	ip->i_flag |= IN_CHANGE;
 	error = ext2_update(vp, 1);
 	if (error) {
-		SDT_PROBE3(ext2fs, , orphan, orphan_release_failed,
+		SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_release, orphan_release_failed,
 		    ip->i_number, error, 4);	/* dtime update */
 		return (error);
 	}
@@ -580,7 +580,7 @@ ext2_orphan_release(struct inode *ip)
 	 */
 	error = ext2_vfree(vp, ip->i_number, mode);
 	if (error != 0 && error != ENOENT) {
-		SDT_PROBE3(ext2fs, , orphan, orphan_release_failed,
+		SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_release, orphan_release_failed,
 		    ip->i_number, error, 5);	/* bitmap free */
 		return (error);
 	}
@@ -594,7 +594,7 @@ ext2_orphan_release(struct inode *ip)
 	 */
 	ip->i_flag |= IN_ORPHAN_RELEASED;
 	EXT2_CRASH(EXT2_CRASH_AFTER_ORPHAN_REMOVE);
-	SDT_PROBE3(ext2fs, , orphan, orphan_release,
+	SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_release, orphan_release,
 	    ip->i_number, mode, (uint16_t)ip->i_nlink);
 	return (0);
 }
@@ -730,7 +730,7 @@ ext2_orphan_drain(struct ext2mount *ump, const char *context)
 	EXT2_LOCK(ump);
 	head_after = le32toh(fs->e2fs->e3fs_last_orphan);
 	EXT2_UNLOCK(ump);
-	SDT_PROBE3(ext2fs, , orphan, orphan_drain_stop,
+	SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_drain, orphan_drain_stop,
 	    ino, failed ? -1 : 0, 2);	/* reason: 2=stopped early */
 	printf("ext2fs: %s: stopped after %ju orphan(s), head %u%s\n",
 	    context, (uintmax_t)n, head_after,
