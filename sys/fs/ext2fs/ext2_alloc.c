@@ -77,7 +77,8 @@ SDT_PROBE_DEFINE2(ext2fs, , alloc, ext2_vfree_doublefree, "char*", "ino_t");
  * constructed and handed back; inode_free fires after the bitmap
  * bit and counters are updated.  Observational only.
  */
-SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2_valloc, inode_alloc, "ino_t", "uint32_t");
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2_valloc, inode_alloc,
+    "ino_t", "uint32_t");
 SDT_PROBE_DEFINE1(ext2fs, ext2fs, ext2_vfree, inode_free, "ino_t");
 
 static daddr_t	ext2_alloccg(struct inode *, int, daddr_t, int);

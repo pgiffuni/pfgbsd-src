@@ -77,7 +77,8 @@ SDT_PROVIDER_DECLARE(ext2fs);
  *                  error, for stage diagnosis.
  */
 SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2_reclaim, reclaim, "ino_t", "uint32_t");
-SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2_truncate, truncate_failed, "ino_t", "int");
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2_truncate, truncate_failed,
+    "ino_t", "int");
 
 /*
  * Update the access, modified, and inode change times as specified by the
