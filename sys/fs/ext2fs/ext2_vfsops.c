@@ -1229,11 +1229,46 @@ ext2_vget(struct mount *mp, ino_t ino, int flags, struct vnode **vpp)
 	if (*vpp != NULL) {
 		struct vnode *vp = *vpp;
 		if (vp->v_type == VNON || VN_IS_DOOMED(vp)) {
+			/*
+			 * Cached VNON/doomed vnode: a vnode lifecycle or
+			 * reclamation race, not evidence that the on-disk
+			 * inode is corrupt.  Do not return the doomed vnode
+			 * to the caller.  Drop our reference and retry the
+			 * hash lookup once (bounded: a single retry cannot
+			 * livelock).  If the retry finds a live vnode, use
+			 * it; if it finds none, fall through and allocate a
+			 * fresh vnode/inode below.  ffs_vgetf() behaves
+			 * similarly, only special-casing DOOMED under
+			 * FFSV_REPLACE_DOOMED.  If a concurrent reclaim
+			 * still owns a VNON/doomed vnode after the retry,
+			 * ESTALE (a genuine transient reclaim race, not the
+			 * free-inode corruption case, which now returns EIO
+			 * below) is returned; fhtovp() pre-screens
+			 * unallocated inodes so it does not reach here for a
+			 * stale handle.
+			 */
 			vput(vp);
 			*vpp = NULL;
-			return (ESTALE);
+			error = vfs_hash_get(mp, ino, flags, td, vpp, NULL, NULL);
+			if (error != 0)
+				return (error);
+			if (*vpp != NULL) {
+				vp = *vpp;
+				if (vp->v_type == VNON || VN_IS_DOOMED(vp)) {
+					/*
+					 * Still VNON/doomed after the bounded
+					 * retry: a concurrent reclaim owns it.
+					 */
+					vput(vp);
+					*vpp = NULL;
+					return (ESTALE);
+				}
+				return (0);
+			}
+			/* Retry found nothing: fall through to allocate. */
+		} else {
+			return (0);
 		}
-		return (0);
 	}
 
 	ump = VFSTOEXT2(mp);
@@ -1349,10 +1384,20 @@ ext2_vget(struct mount *mp, ino_t ino, int flags, struct vnode **vpp)
 	 * initiates reclaim; vput() drops our reference.
 	 */
 	if (vp->v_type == VNON) {
+		/*
+		 * The on-disk inode is unallocated (mode zero) and
+		 * ext2_vinit() left the vnode as VNON.  A directory
+		 * entry (or other name) referring to a free inode is a
+		 * filesystem consistency error, not an NFS stale file
+		 * handle; surface EIO to the ordinary pathname-lookup
+		 * caller rather than ESTALE.  vgone() initiates reclaim
+		 * of the half-initialized vnode and vput() drops our
+		 * reference; *vpp stays NULL.
+		 */
 		vgone(vp);
 		vput(vp);
 		*vpp = NULL;
-		return (ESTALE);
+		return (EIO);
 	}
 
 	/*
@@ -1380,7 +1425,7 @@ ext2_fhtovp(struct mount *mp, struct fid *fhp, int flags, struct vnode **vpp)
 	struct ufid *ufhp;
 	struct vnode *nvp;
 	struct m_ext2fs *fs;
-	int error;
+	int error, allocated;
 
 	ufhp = (struct ufid *)fhp;
 	fs = VFSTOEXT2(mp)->um_e2fs;
@@ -1388,8 +1433,39 @@ ext2_fhtovp(struct mount *mp, struct fid *fhp, int flags, struct vnode **vpp)
 	    ufhp->ufid_ino > fs->e2fs_gcount * fs->e2fs_ipg)
 		return (ESTALE);
 
+	/*
+	 * Pre-screen the inode bitmap so an unallocated inode (the usual
+	 * stale file handle) is rejected with ESTALE before VFS_VGET()
+	 * would turn it into EIO (the ordinary-lookup free-inode error,
+	 * see ext2_vget()).  A genuine inode-table/bitmap I/O error here
+	 * is returned as-is, not translated to ESTALE; only an actually
+	 * unallocated number is ESTALE.  ffs_inotovp() is the reference:
+	 * it validates the range and then, after ffs_vgetf(), rejects
+	 * i_mode==0/gen mismatch with ESTALE; here we reject the
+	 * unallocated case up front so the errno is unambiguous.
+	 */
+	allocated = ext2_inode_bitmap_allocated_ino(mp, ufhp->ufid_ino);
+	if (allocated == 0) {
+		*vpp = NULL;
+		return (ESTALE);
+	}
+	if (allocated < 0) {
+		*vpp = NULL;
+		return (EIO);
+	}
+
 	error = VFS_VGET(mp, ufhp->ufid_ino, LK_EXCLUSIVE, &nvp);
 	if (error) {
+		/*
+		 * VGET failed.  If the number is still unallocated it is a
+		 * stale handle (ESTALE); if it is allocated, this is a real
+		 * I/O or vnode error and must not be masked as ESTALE.
+		 */
+		allocated = ext2_inode_bitmap_allocated_ino(mp, ufhp->ufid_ino);
+		if (allocated == 0) {
+			*vpp = NULL;
+			return (ESTALE);
+		}
 		*vpp = NULL;
 		return (error);
 	}

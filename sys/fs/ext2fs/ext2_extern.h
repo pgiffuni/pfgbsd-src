@@ -366,6 +366,7 @@ int	ext2_orphan_add(struct inode *);
 void	ext2_orphan_maybe_add(struct inode *);
 int	ext2_orphan_release(struct inode *);
 int	ext2_inode_bitmap_allocated(struct inode *);
+int	ext2_inode_bitmap_allocated_ino(struct mount *, ino_t);
 void	ext2_orphan_drain(struct ext2mount *, const char *);
 void	ext2_orphan_recovery(struct ext2mount *);
 int	ext2_vinit(struct mount *, struct vop_vector *, struct vnode **vpp);
