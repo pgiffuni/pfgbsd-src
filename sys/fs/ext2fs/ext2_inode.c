@@ -76,8 +76,8 @@ SDT_PROVIDER_DECLARE(ext2fs);
  *  truncate_failed: ino, error; fired when a truncate returns an
  *                  error, for stage diagnosis.
  */
-SDT_PROBE_DEFINE2(ext2fs, , inode, reclaim, "ino_t", "uint32_t");
-SDT_PROBE_DEFINE2(ext2fs, , inode, truncate_failed, "ino_t", "int");
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2_reclaim, reclaim, "ino_t", "uint32_t");
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2_truncate, truncate_failed, "ino_t", "int");
 
 /*
  * Update the access, modified, and inode change times as specified by the
@@ -622,7 +622,7 @@ ext2_truncate(struct vnode *vp, off_t length, int flags, struct ucred *cred,
 	cluster_init_vn(&ip->i_clusterw);
 
 	if (error)
-		SDT_PROBE2(ext2fs, , inode, truncate_failed, ip->i_number,
+		SDT_PROBE2(ext2fs, ext2fs, ext2_truncate, truncate_failed, ip->i_number,
 		    error);
 	return (error);
 }
@@ -713,7 +713,7 @@ ext2_reclaim(struct vop_reclaim_args *ap)
 	int error;
 
 	ip = VTOI(vp);
-	SDT_PROBE2(ext2fs, , inode, reclaim, ip->i_number,
+	SDT_PROBE2(ext2fs, ext2fs, ext2_reclaim, reclaim, ip->i_number,
 	    (uint32_t)ip->i_flag);
 	/*
 	 * Last-chance recovery for a zero-link inode whose orphan
