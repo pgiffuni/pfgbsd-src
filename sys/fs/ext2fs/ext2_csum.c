@@ -57,7 +57,7 @@ SDT_PROVIDER_DECLARE(ext2fs);
  * arg0: verbosity. Higher numbers give more verbose messages
  * arg1: Textual message
  */
-SDT_PROBE_DEFINE2(ext2fs, , trace, csum, "int", "char*");
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2_extattr_blk_csum_verify, csum_trace, "int", "char*");
 
 #define EXT2_BG_INODE_BITMAP_CSUM_HI_END	\
 	(offsetof(struct ext2_gd, ext4bgd_i_bmap_csum_hi) + \
@@ -149,7 +149,7 @@ ext2_extattr_blk_csum_verify(struct inode *ip, struct buf *bp)
 
 	if (EXT2_HAS_RO_COMPAT_FEATURE(ip->i_e2fs, EXT2F_ROCOMPAT_METADATA_CKSUM) &&
 	    (header->h_checksum != ext2_extattr_blk_csum(ip, ip->i_facl, header))) {
-		SDT_PROBE2(ext2fs, , trace, csum, 1, "bad extattr csum detected");
+		SDT_PROBE2(ext2fs, ext2fs, ext2_extattr_blk_csum_verify, csum_trace, 1, "bad extattr csum detected");
 		return (EIO);
 	}
 
@@ -365,7 +365,7 @@ ext2_dir_blk_csum_verify(struct inode *ip, struct buf *bp)
 		error = ext2_dx_csum_verify(ip, ep);
 
 	if (error)
-		SDT_PROBE2(ext2fs, , trace, csum, 1, "bad directory csum detected");
+		SDT_PROBE2(ext2fs, ext2fs, ext2_dir_blk_csum_verify, csum_trace, 1, "bad directory csum detected");
 
 	return (error);
 }
@@ -458,7 +458,7 @@ ext2_extent_blk_csum_verify(struct inode *ip, void *data)
 	calculated = ext2_extent_blk_csum(ip, ehp);
 
 	if (provided != calculated) {
-		SDT_PROBE2(ext2fs, , trace, csum, 1, "bad extent csum detected");
+		SDT_PROBE2(ext2fs, ext2fs, ext2_extent_blk_csum_verify, csum_trace, 1, "bad extent csum detected");
 		return (EIO);
 	}
 
@@ -504,7 +504,7 @@ ext2_gd_i_bitmap_csum_verify(struct m_ext2fs *fs, int cg, struct buf *bp)
 		calculated &= 0xFFFF;
 
 	if (provided != calculated) {
-		SDT_PROBE2(ext2fs, , trace, csum, 1, "bad inode bitmap csum detected");
+		SDT_PROBE2(ext2fs, ext2fs, ext2_gd_i_bitmap_csum_verify, csum_trace, 1, "bad inode bitmap csum detected");
 		return (EIO);
 	}
 
@@ -545,7 +545,7 @@ ext2_gd_b_bitmap_csum_verify(struct m_ext2fs *fs, int cg, struct buf *bp)
 		calculated &= 0xFFFF;
 
 	if (provided != calculated) {
-		SDT_PROBE2(ext2fs, , trace, csum, 1, "bad block bitmap csum detected");
+		SDT_PROBE2(ext2fs, ext2fs, ext2_b_bitmap_csum_verify, csum_trace, 1, "bad block bitmap csum detected");
 		return (EIO);
 	}
 
@@ -642,7 +642,7 @@ ext2_ei_csum_verify(struct inode *ip, struct ext2fs_dinode *ei)
 		if (!memcmp(ei, &ei_zero, sizeof(struct ext2fs_dinode)))
 			return (0);
 
-		SDT_PROBE2(ext2fs, , trace, csum, 1, "bad inode csum");
+		SDT_PROBE2(ext2fs, ext2fs, ext2_dinode_csum_verify, csum_trace, 1, "bad inode csum");
 
 		return (EIO);
 	}

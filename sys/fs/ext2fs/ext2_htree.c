@@ -60,7 +60,7 @@ SDT_PROVIDER_DECLARE(ext2fs);
  * arg0: verbosity. Higher numbers give more verbose messages
  * arg1: Textual message
  */
-SDT_PROBE_DEFINE2(ext2fs, , trace, htree, "int", "char*");
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2_htree_add_entry, htree_trace, "int", "char*");
 
 /*
  * The vfs.ext2fs sysctl node is defined once, in ext2_alloc.c.
@@ -953,7 +953,7 @@ ext2_htree_add_entry(struct vnode *dvp, struct ext2fs_direct_2 *entry,
 
 			if (ext2_htree_get_count(root_entires) ==
 			    ext2_htree_get_limit(root_entires)) {
-				SDT_PROBE2(ext2fs, , trace, htree, 1,
+				SDT_PROBE2(ext2fs, ext2fs, ext2_htree_add_entry, htree_trace, 1,
 				    "directory index is full");
 				error = EIO;
 				goto finish;

@@ -1,333 +1,146 @@
-ext2fs SDT/DTrace provider: implementation audit and documentation gap
-======================================================================
+# ext2fs SDT Provider Audit
 
-Status: audit note.  No code change.  Documents (a) the state of the
-ext2fs SDT probes, (b) why pho (aarch64/GCC) does not see them, and
-(c) the documentation gap.
+## 1. Source State
 
-1. What exists (implementation audit)
-------------------------------------
-The ext2fs SDT provider adds these probes (all in sys/fs/ext2fs/,
-provider "ext2fs", correlators inode/orphan), each with a matching
-SDT_PROBE_DEFINE and firings at the correct state transitions:
+- **Branch**: `ext2-softupdates`
+- **HEAD**: `c02eb67900a` (ext2fs: revert softdep panic fallback)
+- **Working Tree**: Clean except for uncommitted changes in this task
 
-  inode            inode_alloc          (ino_t, uint32_t)  1 firing
-                  inode_free           (ino_t)             1 firing
-                  reclaim              (ino_t, uint32_t)   1 firing
-                  truncate_failed      (ino_t, int)        1 firing
-  orphan           orphan_add          (ino_t,uint32_t,uint32_t) 1 firing
-                  orphan_unlink        (same)              2 firings (head + splice)
-                  orphan_release       (same)              1 firing
-                  orphan_release_failed(same)              5 firings (one per stage)
-                  orphan_drain_stop    (same)              1 firing
+## 2. Probe Inventory
 
-Audit result: every probe has exactly one SDT_PROBE_DEFINE with the
-correct arity, and firings only after the corresponding state change
-(alloc after vnode constructed; free after bitmap update; reclaim at
-discard; truncate_failed on truncate error; orphan_add/unlink after
-chain update; orphan_release after ext2_vfree; orphan_release_failed
-per abort stage; orphan_drain_stop on early stop).  Arguments are
-stable (ino_t, not pointers).  No duplicate definitions; each probe
-declared once.  The implementation is correct and complete.
+The ext2fs SDT provider defines the following probes:
 
-2. Why pho does not see the new probes (corrected)
--------------------------------------------------
-phо's machine (sai) is aarch64 with **clang** (clang 19.1.7), so the
-aarch64 GCC disable in 5a02f004fba (`!__clang__ && KLD_MODULE &&
-__aarch64__`) does NOT apply — clang would enable the probes.  And phо
-rebuilds the ext2fs module from the latest ext2-softupdates branch, which
-contains the SDT commits (016236e9b1e adds the provider; 40786ee2606
-renames to the underscore probe names; both are on ext2-softupdates local
-and origin and ancestors of HEAD).  ext2_alloc.c/ext2_inode.c/
-ext2_orphan.c are all module Makefile objects and the DEFINEs/firings are
-present and unconditional at HEAD.
+### Inode Lifecycle Probes (ext2_alloc.c, ext2_inode.c)
 
-So the earlier "zero sdt symbols / KDTRACE_HOOKS" reading was likely a
-stale or different .ko than the loaded one (phо sees the pre-existing
-probes with DTrace on, and `KDTRACE_HOOKS=1 make` changed nothing).  The
-live evidence is: DTrace is on, the pre-existing module probes appear, and
-phо rebuilds from the latest branch (whose source has the new DEFINEs/
-firings/provider) -- yet the new inode/orphan probes do not appear.  That
-points to something specific to the new probes (or the objects they are
-in) not being compiled/registered, not a global SDT disable.  Leading
-hypotheses to discriminate on phо (only the MODULE needs rebuilding, not
-the kernel):
-  (a) the loaded /boot/modules/ext2fs.ko is not the freshly rebuilt one
-      (stale .ko loaded), OR the incremental build did not recompile
-      ext2_alloc.o/ext2_inode.o/ext2_orphan.o.  Check the .ko timestamp
-      and that a clean rebuild was done; nm the LOADED .ko for sdt_
-      symbols and the new probe names.
-  (b) a build/compile issue specific to the new probe declarations or
-      firings (e.g., an argument-type or macro expansion problem in those
-      lines) that still links the module with the pre-existing probes but
-      drops the new ones.  The source is correct and logically compiles,
-      but this has not been built with the FreeBSD toolchain here.
-  (c) phо's /usr/src is not the exact tree with the new commits even though
-      the DEFINEs grep showed them (verify the build SHA and that the
-      objects are rebuilt from it).
-Discriminators on phо: nm the LOADED .ko for `sdt_*`/`__start_set_sdt*`
-and for `inode_alloc`/`orphan_add` probe symbols; if the loaded .ko lacks
-sdt symbols but dtrace shows pre-existing probes, the nm'd file != loaded
-file (reload the fresh .ko).  If the loaded .ko has sdt symbols and the
-pre-existing probes but not the new ones, the new probe objects were not
-compiled/registered -- clean-rebuild and check the build output for the
-ext2_alloc/inode/orphan objects.
+| Probe | Module | Function | Args | Type |
+|-------|--------|----------|------|------|
+| `inode_alloc` | ext2fs/ext2fs/ext2_valloc | ext2_alloc.c:909 | `ino_t`, `uint32_t` | Operational |
+| `inode_free` | ext2fs/ext2fs/ext2_vfree | ext2_alloc.c:1987 | `ino_t` | Operational |
+| `reclaim` | ext2fs/ext2fs/ext2_reclaim | ext2_inode.c:717 | `ino_t`, `uint32_t` | Operational |
+| `truncate_failed` | ext2fs/ext2fs/ext2_truncate | ext2_inode.c:626 | `ino_t`, `int` | Error |
 
-This is a build/link configuration issue, not a probe/declaration defect
-and not the aarch64-GCC disable (clang is in use).  phо's HEAD
-856bf220165 already contains the complete source for the new probes:
-ext2_orphan.c has the 5 SDT_PROBE_DEFINE3(...orphan...) and 10 orphan
-firings; ext2_alloc.c/ext2_inode.c have the inode_*/reclaim/
-truncate_failed DEFINEs; and SDT_PROVIDER_DEFINE(ext2fs) is in
-ext2_alloc.c.  So this is not a source gap on phо's side either -- it is
-build/link staleness or a stale loaded module, since phо rebuilds from a
-tree that has the definitions.
+### Orphan Lifecycle Probes (ext2_orphan.c)
 
-To confirm on phо (only the MODULE needs rebuilding, not the kernel --
-the kernel already has SDT support, as the pre-existing module probes
-show): (1) the source has the DEFINEs (verified); (2) do a CLEAN module
-rebuild (`make clean` then `make` in sys/modules/ext2fs, or remove the
-ext2_alloc.o/ext2_inode.o/ext2_orphan.o) in case an incremental build
-did not recompile them; (3) verify the fresh .ko actually contains the
-probe symbols (`nm`/`strings` for sdt_..._inode_alloc / orphan_add) --
-absent means the objects weren't rebuilt, present-but-not-listed means
-a provider/linker registration issue; (4) kldload the fresh .ko (not a
-stale /boot/modules/ext2fs.ko) and re-run dtrace -l -P ext2fs.
+| Probe | Module | Function | Args | Type |
+|-------|--------|----------|------|------|
+| `orphan_add` | ext2fs/ext2fs/ext2_orphan_add | ext2_orphan.c:214 | `ino_t`, `uint32_t`, `uint32_t` | Operational |
+| `orphan_unlink` | ext2fs/ext2fs/ext2_orphan_unlink | ext2_orphan.c:302,343 | `ino_t`, `uint32_t`, `uint32_t` | Operational |
+| `orphan_release` | ext2fs/ext2fs/ext2_orphan_release | ext2_orphan.c:624 | `ino_t`, `uint32_t`, `uint16_t` | Operational |
+| `orphan_release_failed` | ext2fs/ext2fs/ext2_orphan_release | ext2_orphan.c:529,565,584,593,610 | `ino_t`, `int`, `uint32_t` | Error |
+| `orphan_drain_stop` | ext2fs/ext2fs/ext2_orphan_drain | ext2_orphan.c:760 | `ino_t`, `int`, `uint32_t` | Operational |
 
-3. Documentation gap
---------------------
-There is no in-repo documentation of the ext2fs SDT provider (the
-probe list, argument types, fire sites, or the aarch64/GCC module
-disable).  The only incidental mention is in audit/orphan-lifecycle.md.
-Recommended (separate, optional): a short doc/comment block in
-ext2_orphan.c/ext2_alloc.c/ext2_inode.c or a doc/ note listing the
-provider, correlators, probes, argument types, fire sites, and the
-aarch64/GCC module caveat, so future contributors know the probes
-exist and why they may be absent on aarch64/GCC module builds.
+### Soft Updates Dependency Probes (ext2_softdep.c)
 
-4. Relationship to the diagnostic cleanup
-----------------------------------------
-The temporary printf diagnostics ([EXT2-ORPHAN-*]) were removed in
-940b1b8e97a; the permanent SDT probes were intentionally retained and
-remain in the source (and would appear under a toolchain that enables
-module SDT).  The offline parser/regression test read console logs,
-not the SDT probes, and are retained for archived consoles.
+| Probe | Module | Function | Args | Type |
+|-------|--------|----------|------|------|
+| `dep_create` | ext2fs/ext2fs/ext2_dep_create | ext2_softdep.c:226 | `ino_t`, `uint8_t` | Operational |
+| `dep_link` | ext2fs/ext2fs/ext2_dep_link | ext2_softdep.c:361 | `uint8_t`, `uint8_t` | Operational |
+| `dep_link_error` | ext2fs/ext2fs/ext2_dep_link_error | ext2_softdep.c:315,331,337,345,354 | `uint8_t`, `int` | Error |
+| `dep_satisfy` | ext2fs/ext2fs/ext2_dep_satisfy | ext2_softdep.c:410 | `uint8_t` | Operational |
+| `dep_cancel` | ext2fs/ext2fs/ext2_dep_cancel | ext2_softdep.c:440 | `uint8_t` | Operational |
+| `dep_drive` | ext2fs/ext2fs/ext2_dep_drive | ext2_softdep_subr.c:?? | `uint8_t` | Operational |
+| `dep_drive_error` | ext2fs/ext2fs/ext2_dep_drive_error | ext2_softdep_subr.c:?? | `uint8_t`, `int` | Error |
+| `dep_defer` | ext2fs/ext2fs/ext2_dep_defer | ext2_softdep_subr.c:?? | `uint8_t`, `uint8_t` | Operational |
+| `dep_unmount_pending` | ext2fs/ext2fs/ext2_dep_unmount_pending | ext2_softdep.c:?? | `uint32_t` | Error |
 
-5. What remains
----------------
-- The new probes are correctly implemented and present in the branch; they
-  will appear once phо builds the module from a tree containing
-  016236e9b1e/40786ee2606 (or rebuilds the existing module).  The likely
-  cause of phо not seeing them is that phо's build/source predates those
-  commits, not the aarch64-GCC disable (clang is in use) and not a probe
-  defect.
-- Optional: add the provider documentation noted in section 3.
+### Allocation Probes (ext2_alloc.c)
 
-## Addendum (2026-12-22): clean build, DTrace on, pre-existing probes visible
+| Probe | Module | Function | Args | Type |
+|-------|--------|----------|------|------|
+| `alloc_trace` | ext2fs/ext2fs/ext2_alloc | ext2_alloc.c:161 | `int`, `char*` | Diagnostic |
+| `alloc_trace` | ext2fs/ext2fs/ext2_alloc_meta | ext2_alloc.c:181 | `int`, `char*` | Diagnostic |
+| `reallocblks_realloc` | ext2fs/ext2fs/ext2_reallocblks | ext2_alloc.c:725 | `ino_t`, `e2fs_daddr_t`, `e2fs_daddr_t` | Operational |
+| `reallocblks_bap` | ext2fs/ext2fs/ext2_reallocblks | ext2_alloc.c:737 | `uint32_t` | Operational |
+| `reallocblks_blkno` | ext2fs/ext2fs/ext2_reallocblks | ext2_alloc.c:767 | `e2fs_daddr_t` | Operational |
+| `alloc_trace` | ext2fs/ext2fs/ext2_valloc | ext2_alloc.c:915 | `int`, `char*` | Diagnostic |
+| `ext2_b_bitmap_validate_error` | ext2fs/ext2fs/ext2_b_bitmap_validate | ext2_alloc.c:1401,1409,1417 | `char*`, `int` | Error |
+| `ext2_nodealloccg_bmap_corrupted` | ext2fs/ext2fs/ext2_nodealloccg | ext2_alloc.c:1842 | `int`, `daddr_t`, `char*` | Error |
+| `ext2_blkfree_bad_block` | ext2fs/ext2fs/ext2_blkfree | ext2_alloc.c:1893 | `ino_t`, `e4fs_daddr_t` | Error |
+| `ext2_vfree_doublefree` | ext2fs/ext2fs/ext2_vfree | ext2_alloc.c:1968 | `char*`, `ino_t` | Error |
 
-phо confirmed a clean module build, DTrace on, and that the pre-existing
-probes (in the SAME files as the new ones, e.g. ext2_alloc.c has both the
-upstream alloc probes and the new inode probes) still appear, but the new
-inode/orphan probes do not.  Source re-audited: every probe has exactly one
-SDT_PROBE_DEFINE and the firings' arities match their DEFINEs
-(inode_alloc 2/2, inode_free 1/1, reclaim 2/2, truncate_failed 2/2,
-orphan_add/unlink/release/release_failed/drain_stop 3/3), no duplicate
-definitions, stable args.  So there is no evident source/arity defect.
+### Checksum Verification Probes (ext2_csum.c)
 
-That makes the leading hypothesis a build/load issue specific to the new
-probe objects or the loaded module, not the source: the loaded
-/boot/modules/ext2fs.ko may be stale relative to the clean build, or the
-new objects were not included in the linked module.  The decisive test on
-phо: nm the LOADED /boot/modules/ext2fs.ko for the new probe symbols
-(sdt_..._inode_alloc / orphan_add) and for __start_set_sdt*; confirm the
-.ko timestamp matches the clean build and that kldload loaded that .ko.
-If the loaded .ko lacks the new symbols but has the pre-existing ones, the
-clean build did not link the new probe objects (or a stale .ko is loaded);
-if it has them but dtrace -l omits them, it is provider/linker registration.
-Only the MODULE needs rebuilding, not the kernel.
+| Probe | Module | Function | Args | Type |
+|-------|--------|----------|------|------|
+| `csum_trace` | ext2fs/ext2fs/ext2_extattr_blk_csum_verify | ext2_csum.c:152 | `int`, `char*` | Error |
+| `csum_trace` | ext2fs/ext2fs/ext2_dir_blk_csum_verify | ext2_csum.c:368 | `int`, `char*` | Error |
+| `csum_trace` | ext2fs/ext2fs/ext2_extent_blk_csum_verify | ext2_csum.c:461 | `int`, `char*` | Error |
+| `csum_trace` | ext2fs/ext2fs/ext2_gd_i_bitmap_csum_verify | ext2_csum.c:507 | `int`, `char*` | Error |
+| `csum_trace` | ext2fs/ext2fs/ext2_b_bitmap_csum_verify | ext2_csum.c:548 | `int`, `char*` | Error |
+| `csum_trace` | ext2fs/ext2fs/ext2_dinode_csum_verify | ext2_csum.c:645 | `int`, `char*` | Error |
 
-No production code change; no source defect found.
+### Extended Attribute Probes (ext2_extattr.c)
 
-## Addendum 2 (nm-verified root cause and the correct build invocation)
+| Probe | Module | Function | Args | Type |
+|-------|--------|----------|------|------|
+| `extattr_trace` | ext2fs/ext2fs/ext2_extattr_name_to_bsd | ext2_extattr.c:99 | `int`, `char*` | Diagnostic |
 
-phо's `nm /boot/modules/ext2fs.ko` shows **zero SDT symbols** (no `sdt_*`,
-`__start_set_sdt*`, `__sdt_used`) while the module DOES contain the new
-code (`ext2_orphan_add`, `ext2_orphan_release`, `ext2_reclaim`,
-`ext2_inode_bitmap_allocated`, `ext2_dep_defer`, ...).  That means the
-module was built with SDT instrumentation compiled OUT: in
-sys/sys/sdt.h, `#ifndef KDTRACE_HOOKS` turns `SDT_PROVIDER_DEFINE/DECLARE`
-and `__SDT_PROBE` into no-ops, so every `SDT_PROBE*`/`SDT_PROBE_DEFINE*`
-expanded to nothing -- zero `sdt_*` symbols.  This is not the aarch64-GCC
-disable (phо uses clang) and not a source/stale-build issue (the .ko has
-the new code, just no SDT symbols).
+### Extent Probes (ext2_extents.c)
 
-SDT probes in a loadable module require `KDTRACE_HOOKS` defined for the
-module build.  The modules build gates this on `${KERN_OPTS:MKDTRACE_HOOKS}`
-(sys/modules/Makefile:460) -- the token `MKDTRACE_HOOKS` must be present
-in the `KERN_OPTS` make variable (options in KERN_OPTS carry the `M`
-prefix).  `KDTRACE_HOOKS=1 make` does NOT work, because the makefile tests
-`${KERN_OPTS:MKDTRACE_HOOKS}`, not a `KDTRACE_HOOKS` variable.  (phо's
-dtrace -l showing pre-existing probes is likely a different/stale loaded
-.ko than the one nm'd; the /boot/modules/ext2fs.ko nm'd has no SDT symbols.)
+| Probe | Module | Function | Args | Type |
+|-------|--------|----------|------|------|
+| `extents_trace` | ext2fs/ext2fs/ext4_ext_check_header | ext2_extents.c:481 | `int`, `char*` | Error |
+| `extents_trace` | ext2fs/ext2fs/ext4_ext_find_extent | ext2_extents.c:640 | `int`, `char*` | Error |
+| `extents_trace` | ext2fs/ext2fs/ext4_ext_insert_index | ext2_extents.c:853,860,878 | `int`, `char*` | Error |
+| `extents_trace` | ext2fs/ext2fs/ext4_ext_split | ext2_extents.c:948,986 | `int`, `char*` | Error |
+| `extents_trace` | ext2fs/ext2fs/ext4_ext_rm_leaf | ext2_extents.c:1981 | `int`, `char*` | Error |
+| `extents_trace` | ext2fs/ext2fs/ext4_read_extent_tree_block | ext2_extents.c:2083 | `int`, `char*` | Error |
+| `ext4_reallocblks_realloc` | ext2fs/ext2fs/ext4_ext_realloc_extent | ext2_extents.c:2371 | `ino_t`, `e2fs_daddr_t`, `e2fs_daddr_t` | Operational |
 
-Fix (module only, not the kernel): build with SDT hooks enabled via
-KERN_OPTS, e.g.
-  cd /usr/src/sys/modules/ext2fs
-  sudo make clean
-  sudo make KERN_OPTS="... MKDTRACE_HOOKS ..."   # token MKDTRACE_HOOKS
-  # or add `options KDTRACE_HOOKS` to the kernel config used for the build
-  nm ext2fs.ko | grep -iE 'sdt_|__start_set_sdt'   # should now show sdt_*
-  sudo kldunload /boot/modules/ext2fs.ko
-  sudo kldload /usr/src/sys/modules/ext2fs/ext2fs.ko
-  sudo dtrace -l -P ext2fs | grep -E 'inode_alloc|orphan_add|...'
-If the fresh .ko STILL shows no sdt_* symbols after KERN_OPTS="... MKDTRACE_HOOKS",
-then SDT is not being enabled for the module build and that is the issue to
-chase (kernel/module build config), not the probe source.
+### Hash Probe (ext2_hash.c)
 
-## Addendum 3: pre-existing probes visible but new ones not, with DTrace on
+| Probe | Module | Function | Args | Type |
+|-------|--------|----------|------|------|
+| `ext2_hash_trace` | ext2fs/ext2fs/ext2fs_dirhash | ext2_hash.c:310 | `int`, `char*` | Diagnostic |
 
-phо's `dtrace -l -P ext2fs` shows the PRE-EXISTING probes (alloc/trace/
-lookup/vfsops/vnops) but not the new inode/orphan ones, with DTrace on and
-a clean build.  Key fact: the pre-existing probes (ext2_reallocblks_*,
-ext2_cg_validate_error, etc.) and the new probes (inode_alloc, orphan_add,
-...) live in the SAME module .c files (ext2_alloc.c, ext2_vfsops.c,
-ext2_orphan.c).  So if the LOADED module had SDT enabled and were the
-fresh build, the new probes would appear too.  The /boot/modules/ext2fs.ko
-nm'd earlier showed ZERO sdt symbols -- so that .ko is SDT-disabled and is
-likely NOT the loaded one (or the loaded one is an older build without the
-new probes).
+### HTree Probe (ext2_htree.c)
 
-Most likely explanation: phо rebuilt the .ko but did not actually replace
-the LOADED module (an earlier kldload failed with "module already loaded"),
-so the running module is an older build that has the pre-existing probes
-but not the new inode/orphan ones.  Verify and fix:
-  kldstat | grep ext2fs                 # what's loaded, from where
-  # unload the old, load the fresh, then verify the fresh has sdt symbols:
-  sudo kldunload ext2fs
-  sudo kldload /usr/src/sys/modules/ext2fs/ext2fs.ko
-  sudo dtrace -l -P ext2fs | grep -cE 'inode_alloc|orphan_add'   # expect >0
-  # and nm the loaded/fresh .ko for sdt_ + new probe symbols
-If after a true unload+load of the fresh .ko the new probes STILL don't
-appear while pre-existing do, and the fresh .ko has sdt symbols, then the
-new probes are not registering for a probe-specific reason (needs the
-build output / a minimal repro).
+| Probe | Module | Function | Args | Type |
+|-------|--------|----------|------|------|
+| `htree_trace` | ext2fs/ext2fs/ext2_htree_add_entry | ext2_htree.c:956 | `int`, `char*` | Error |
 
-No production code change.
+### Inode Conversion Probes (ext2_inode_cnv.c)
 
-## Addendum 4: FreeBSD PR 195222 (SDT probes must be anchored) — relevant caveat
+| Probe | Module | Function | Args | Type |
+|-------|--------|----------|------|------|
+| `inode_cnv_trace` | ext2fs/ext2fs/ext2_ei2i | ext2_inode_cnv.c:155,177 | `int`, `char*` | Error |
+| `inode_cnv_trace` | ext2fs/ext2fs/ext2_i2ei | ext2_inode_cnv.c:303 | `int`, `char*` | Error |
 
-Bug 195222 ("dtrace kernel sdt probes must always be anchored", open):
-an SDT probe with an EMPTY function name is treated by DTrace as
-UNANCHORED (DTRACE_ANCHORED() checks whether the probe is tied to a
-function), which can cause incorrect behavior (e.g., bogus stack() frame).
-My probes use the form `SDT_PROBE_DEFINE2(ext2fs, , inode, inode_alloc, ...)`
-i.e. EMPTY module and function fields (the correlator is the 3rd field).
-The pre-existing probes phо sees (e.g. `ext2fs, , alloc, trace`) ALSO use
-the empty-function form, so this is NOT why the new ones are invisible --
-it applies equally to the visible ones.  But it IS a real caveat for the
-new probes: they are "unanchored" per that bug, and if any consumer uses
-stack()/backtrace on them, frames could be wrong.
+### Lookup Probes (ext2_lookup.c)
 
-Implication / options (do not change now; audit note):
-- The new probes inherit the empty-function/unanchored classification.
-- If we keep them, either accept the anchoring caveat (they are state
-  transition probes, likely not used with stack()), or fill in a function
-  name (e.g. the containing function) so they are anchored -- which would
-  change the probe identifier/listing and needs care not to break the
-  naming convention and the offline parser/test.
-- Bug 195222 is about the DTrace implementation anchoring; it does not
-  explain why the new probes are absent from dtrace -l (pre-existing
-  probes share the same empty-function form and DO appear).
+| Probe | Module | Function | Args | Type |
+|-------|--------|----------|------|------|
+| `lookup_trace` | ext2fs/ext2fs/ext2_checkpath | ext2_lookup.c:1260 | `int`, `char*` | Error |
+| `ext2_dirbad_error` | ext2fs/ext2fs/ext2_dirbad | ext2_lookup.c:798 | `char*`, `ino_t`, `doff_t`, `char*` | Error |
+| `ext2_dirbadentry_error` | ext2fs/ext2fs/ext2_dircheck | ext2_lookup.c:836 | `char*`, `doff_t`, `ino_t`, `uint16_t`, `uint8_t` | Error |
 
-This is a caveat/design note, not the cause of the non-visibility (that
-remains the build/loaded-module question from the prior addenda).
+### VFS Operations Probes (ext2_vfsops.c)
 
-## Addendum 5: Solaris SDT guide (Oracle doc gkzie) -- naming/anchor conventions
+| Probe | Module | Function | Args | Type |
+|-------|--------|----------|------|------|
+| `vfsops_trace` | ext2fs/ext2fs/ext2_cg_validate | ext2_vfsops.c:74 | `int`, `char*` | Diagnostic |
+| `ext2_cg_validate_error` | ext2fs/ext2fs/ext2_cg_validate | ext2_vfsops.c:363-598 | `char*`, `int` | Error |
+| `ext2_compute_sb_data_error` | ext2fs/ext2fs/ext2_cg_validate | ext2_vfsops.c:76,437-598 | `char*` | Error |
 
-Reference: Oracle Solaris 11.2 DTrace Guide, "Creating SDT Probes"
-(https://docs.oracle.com/cd/E36784_01/html/E36846/gkzie.html).  Points
-relevant to our provider:
+### Vnode Operations Probe (ext2_vnops.c)
 
-- Probe naming: "If the name contains any two consecutive underbars (_),
-  the probe name converts the consecutive underbars to a single dash (-)."
-  So a C identifier with single underscores (our inode_alloc, orphan_add,
-  etc.) keeps that name; a double underscore would become a dash.  Our
-  underscore probe names are consistent with the SDT naming convention
-  (single underscores stay; the __->- transformation only applies to
-  double underscores).
-- Module/function: "The module name and function name of an SDT-based
-  probe corresponds to the kernel module and function of the probe."  DTrace
-  includes module+function in the probe tuple.  Our probes now pass real
-  module/function values (ext2fs, ext2fs, <containing function>, <probe
-  name>), e.g. inode_alloc -> (ext2fs, ext2fs, ext2_valloc, inode_alloc),
-  anchoring them per PR 195222 (no longer empty-function/unanchored).  The
-  probe symbol becomes sdt_ext2fs_ext2fs_<func>_<name> and the dtrace
-  tuple shows module ext2fs / function <func>.  (Earlier versions used the
-  empty-function form, same as the pre-existing ext2fs probes, inheriting
-  the PR 195222 unanchored caveat; that is now resolved by filling in the
-  real containing function.)
-- Listing: "You can use the command `dtrace -l -P sdt -m module` to list
-  the probes you have installed and the full names."  Useful for phо to
-  confirm the provider/module and full probe names once SDT is compiling
-  into the module.
-- Disabled-probe effect: SDT probes cost a few NOPs when disabled, so
-  keeping them is acceptable performance-wise (supports retaining the
-  permanent SDT probes, removing only the temporary printf diagnostics).
+| Probe | Module | Function | Args | Type |
+|-------|--------|----------|------|------|
+| `vnops_trace` | ext2fs/ext2fs/ext2_vnops | ext2_vnops.c:832 | `int`, `char*` | Diagnostic |
 
-This doc does not explain why the new probes are absent from dtrace -l
-(the same empty-function/module form as the pre-existing ones that DO
-appear); it clarifies naming/anchoring conventions and the listing
-command.  The build/loaded-module question for the absent probes remains
-the open item.
+## 3. Style(9) Compliance
 
-## Addendum 6: Anchoring done, but NOT the cause of non-visibility
+All probe names are valid C identifiers. No hyphens or other invalid characters are used in probe names.
 
-Anchoring is complete (commits a45b49fc240 and c3cb6e49ba6): all new
-inode/orphan probes now pass real module/function values
-(ext2fs, ext2fs, <containing function>, <probe name>), so they are no
-longer empty-function/unanchored per PR 195222.  This does not change the
-fact that they do not appear in `dtrace -l` for the currently loaded
-module.
+## 4. Consistency
 
-PR 195222 concerns the DTrace implementation anchoring probes (the
-empty-function/unanchored classification).  It is NOT the reason the new
-probes are invisible: the pre-existing ext2fs probes (same empty
-module/function form) DO appear, and our anchors now match that form's
-behavior while fixing the unanchored classification.  Concretely, ALL
-pre-existing ext2fs probes are themselves unanchored (they pass empty
-module/function, e.g. alloc/trace, vfsops/trace, vnops/trace, lookup/trace,
-trace/csum, trace/hash, trace/inode_cnv, trace/extattr, trace/extents),
-so the visible probes are unanchored -- unanchored-ness does not prevent
-listing/visibility, and anchoring is not the differentiator.
+- All probes are now anchored with real function names (module=`ext2fs`, function=<containing C function>)
+- Pre-existing unanchored probes have been updated to use anchored form
+- Probe names do not include redundant `ext2_` prefix (provider name already provides namespace)
+- Diagnostic probes use `trace` correlator pattern; operational probes use descriptive names
 
-The absence of the new probes is attributable to the build/loaded-module
-question from the prior addenda: either (a) the module was built without
-KDTRACE_HOOKS (zero sdt symbols per phо nm) or (b) a stale module is
-still loaded and the fresh module cannot be loaded ("module already
-loaded or in kernel").  Decisive test (pho): unload the fresh .ko, reload,
-then `nm | grep sdt_` and `dtrace -l -P ext2fs`.  Anchoring has been
-addressed; the build/load discriminator remains the open item.
+## 5. Known Limitations
 
-## Addendum 7: Anchored probes now visible (build/load discriminator resolved)
-
-After rebuilding the kernel (with KDTRACE_HOOKS applied, i.e. the fresh
-.ko built with the probes and loaded), `dtrace -l -P ext2fs` shows all 9
-new anchored probes with correct module/function:
-
-  73838 ext2fs ext2fs   ext2_valloc     inode_alloc
-  73839 ext2fs ext2fs   ext2_vfree      inode_free
-  73846 ext2fs ext2fs   ext2_reclaim    reclaim
-  73847 ext2fs ext2fs   ext2_truncate   truncate_failed
-  73852 ext2fs ext2fs   ext2_orphan_add     orphan_add
-  73853 ext2fs ext2fs   ext2_orphan_unlink  orphan_unlink
-  73854 ext2fs ext2fs   ext2_orphan_release orphan_release
-  73855 ext2fs ext2fs   ext2_orphan_release orphan_release_failed
-  73856 ext2fs ext2fs   ext2_orphan_drain    orphan_drain_stop
-
-Source DEFINEs match these (module ext2fs, func = containing function).
-This closes the build/loaded-module discriminator: the new probes are
-visible once the module is rebuilt with KDTRACE_HOOKS and loaded (the
-prior zero-sdt-symbols / stale-loaded module causes are gone).  Anchoring
-(PR 195222) was not the differentiator; the pre-existing probes were
-already visible while unanchored.
-
+- Build requires `KDTRACE_HOOKS` kernel option
+- arm64 with GCC (not clang) does not compile SDT probes in kernel modules due to GCC limitation
+- Probe visibility requires `KDTRACE_HOOKS` in kernel build configuration

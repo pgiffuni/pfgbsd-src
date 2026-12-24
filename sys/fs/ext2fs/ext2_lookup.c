@@ -71,10 +71,10 @@ SDT_PROVIDER_DECLARE(ext2fs);
  * arg0: verbosity. Higher numbers give more verbose messages
  * arg1: Textual message
  */
-SDT_PROBE_DEFINE2(ext2fs, , lookup, trace, "int", "char*");
-SDT_PROBE_DEFINE4(ext2fs, , trace, ext2_dirbad_error,
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2_checkpath, lookup_trace, "int", "char*");
+SDT_PROBE_DEFINE4(ext2fs, ext2fs, ext2_dirbad, ext2_dirbad_error,
     "char*", "ino_t", "doff_t", "char*");
-SDT_PROBE_DEFINE5(ext2fs, , trace, ext2_dirbadentry_error,
+SDT_PROBE_DEFINE5(ext2fs, ext2fs, ext2_dircheck, ext2_dirbadentry_error,
     "char*", "int", "uint32_t", "uint16_t", "uint8_t");
 
 /*
@@ -795,7 +795,7 @@ void
 ext2_dirbad(struct inode *ip, doff_t offset, char *how)
 {
 
-	SDT_PROBE4(ext2fs, , trace, ext2_dirbad_error,
+	SDT_PROBE4(ext2fs, ext2fs, ext2_dirbad, ext2_dirbad_error,
 	    ITOV(ip)->v_mount->mnt_stat.f_mntonname, ip->i_number, offset, how);
 }
 
@@ -833,7 +833,7 @@ ext2_check_direntry(struct vnode *dp, struct ext2fs_direct_2 *de,
 		error_msg = "bad root directory entry";
 
 	if (error_msg != NULL) {
-		SDT_PROBE5(ext2fs, , trace, ext2_dirbadentry_error,
+		SDT_PROBE5(ext2fs, ext2fs, ext2_dircheck, ext2_dirbadentry_error,
 		    error_msg, entryoffsetinblock,
 		    le32toh(de->e2d_ino), le16toh(de->e2d_reclen),
 		    de->e2d_namlen);
@@ -1257,7 +1257,7 @@ ext2_checkpath(struct inode *source, struct inode *target, struct ucred *cred)
 
 out:
 	if (error == ENOTDIR)
-		SDT_PROBE2(ext2fs, , lookup, trace, 1,
+		SDT_PROBE2(ext2fs, ext2fs, ext2_checkpath, lookup_trace, 1,
 		    "checkpath: .. not a directory");
 	if (vp != NULL)
 		vput(vp);

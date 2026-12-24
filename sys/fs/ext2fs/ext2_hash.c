@@ -72,7 +72,7 @@ SDT_PROVIDER_DECLARE(ext2fs);
  * arg0: verbosity. Higher numbers give more verbose messages
  * arg1: Textual message
  */
-SDT_PROBE_DEFINE2(ext2fs, , trace, hash, "int", "char*");
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2fs_dirhash, ext2_hash_trace, "int", "char*");
 
 /* F, G, and H are MD4 functions */
 #define F(x, y, z) (((x) & (y)) | ((~x) & (z)))
@@ -307,7 +307,7 @@ ext2_htree_hash(const char *name, int len,
 		minor = hash[2];
 		break;
 	default:
-		SDT_PROBE2(ext2fs, , trace, hash, 1, "unexpected hash version");
+		SDT_PROBE2(ext2fs, ext2fs, ext2fs_dirhash, ext2_hash_trace, 1, "unexpected hash version");
 		goto error;
 	}
 
