@@ -156,7 +156,54 @@ if (ext2fs_cg_hassb(&disk, g))
 			pwarn("GROUP %u: BLOCK BITMAP UNREADABLE\n", g);
 			goto inodebitmap;
 		}
+		/*
+		 * P5-3: verify the on-disk block bitmap's checksum before
+		 * trusting it.  A mismatch means the bitmap itself is
+		 * corrupt; rebuild it from exp instead of comparing against
+		 * corrupt data (which would report false differences).
+		 * GDT_CSUM-only filesystems do not store a separate bitmap
+		 * csum, so verification is skipped for them.
+		 */
+		if ((rocompat & EXT2F_ROCOMPAT_METADATA_CKSUM) != 0) {
+			uint32_t want = ext2_bitmap_csum_value(disk.d_csum_seed,
+			    bmap, bpg / 8);
+			uint32_t stored = ((uint32_t)le16toh(
+			    gd->ext4bgd_b_bmap_csum_hi) << 16) |
+			    le16toh(gd->ext4bgd_b_bmap_csum);
+
+			if (want != stored) {
+				pwarn("GROUP %u: BLOCK BITMAP CHECKSUM "
+				    "WRONG (rebuilding)\n", g);
+				memcpy(bmap, exp, bsize);
+				bmdiff = 1;
+			}
+		}
+		int bmcorrupt;
+
 		bmdiff = 0;
+		bmcorrupt = 0;
+		/*
+		 * P5-3: verify the on-disk block bitmap's checksum before
+		 * trusting it.  A mismatch means the bitmap itself is
+		 * corrupt; rebuild it from exp instead of comparing against
+		 * corrupt data (which would report false differences).
+		 * GDT_CSUM-only filesystems do not store a separate bitmap
+		 * csum, so verification is skipped for them.
+		 */
+		if ((rocompat & EXT2F_ROCOMPAT_METADATA_CKSUM) != 0) {
+			uint32_t want = ext2_bitmap_csum_value(disk.d_csum_seed,
+			    bmap, bpg / 8);
+			uint32_t stored = ((uint32_t)le16toh(
+			    gd->ext4bgd_b_bmap_csum_hi) << 16) |
+			    le16toh(gd->ext4bgd_b_bmap_csum);
+
+			if (want != stored) {
+				pwarn("GROUP %u: BLOCK BITMAP CHECKSUM "
+				    "WRONG (rebuilding)\n", g);
+				memcpy(bmap, exp, bsize);
+				bmcorrupt = 1;
+			}
+		}
 		for (i = 0; i < gblocks; i++) {
 			if (isset(exp, i) && isclr(bmap, i)) {
 				pwarn("GROUP %u: BLOCK %ju MARKED FREE "
@@ -168,6 +215,8 @@ if (ext2fs_cg_hassb(&disk, g))
 				bmdiff++;
 			}
 		}
+		if (bmcorrupt != 0 && bmdiff == 0)
+			bmdiff = 1;	/* force rebuild from exp */
 		free_cnt = 0;
 		for (i = 0; i < gblocks; i++)
 			if (isclr(exp, i))
@@ -320,11 +369,23 @@ inodebitmap:
 	free(meta);
 	free(exp);
 
+	/*
+	 * P5-2 / X-1: bitmaps are durable before the descriptor table
+	 * that references them, and the GDT before the superblock
+	 * counters that describe them.  Flush between each dependent
+	 * write using ext2fs_flush() (reused from Stage 3A).
+	 */
 	if (gddirty != 0) {
+		/* Flushing here makes the per-group bitmap writes durable
+		 * before the GDT (which may carry their checksums). */
+		if (ext2fs_flush(&disk) != 0)
+			pwarn("FLUSH BEFORE GDT FAILED\n");
 		if (ext2fs_gdwrite(&disk) == 0)
 			fsmodified = 1;
 		else
 			pwarn("GROUP DESCRIPTOR TABLE WRITE FAILED\n");
+		if (ext2fs_flush(&disk) != 0)
+			pwarn("FLUSH AFTER GDT FAILED\n");
 	}
 
 	if (nfree != fs_fbcount(fs)) {
@@ -352,5 +413,8 @@ inodebitmap:
 			fsmodified = 1;
 		else
 			pwarn("SUPERBLOCK WRITE FAILED\n");
+		/* Make the superblock durable before reporting success. */
+		if (ext2fs_flush(&disk) != 0)
+			pwarn("FLUSH AFTER SUPERBLOCK FAILED\n");
 	}
 }
