@@ -1,0 +1,126 @@
+.\" Copyright (c) 2026 The FreeBSD Foundation
+.\"
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" This software was developed by Benjamin Stürz <benni@stuerz.xyz>
+.\" under sponsorship from the FreeBSD Foundation.
+.\"
+.Dd November 9, 2026
+.Dt FSCK_EXT2FS 8
+.Os
+.Sh NAME
+.Nm fsck_ext2fs
+.Nd check and repair an ext2 file system
+.Sh SYNOPSIS
+.Nm
+.Op Fl Cfnpy
+.Op Fl b Ar number
+.Ar filesys | device
+.Sh DESCRIPTION
+The
+.Nm
+utility checks and repairs ext2, ext3, and ext4 file systems.
+It is the ext2 counterpart of
+.Xr fsck_ffs 8 .
+Before the checking passes, the journal of an ext3 or ext4 file
+system flagged as needing recovery is replayed: the committed
+transactions of the log are written back and the log emptied,
+like
+.Xr e2fsck 8
+does.
+An unparsable journal can be reset instead, which loses the log
+but leaves the file system checkable; with
+.Fl n
+the journal is only reported, never replayed.
+.Pp
+The
+.Ar filesys
+argument may be a block device, a raw device, or a file system image.
+.Pp
+The checks and repairs are performed in five passes:
+.Bl -enum -compact
+.It
+Inodes, block pointers, and sizes: block pointers out of range are
+cleared and the block count adjusted; a block claimed twice is kept
+by its first claimant and cleared from the later ones.
+.It
+Directory structure: entries pointing at unallocated inodes are
+cleared, the file type byte is fixed from the inode mode, and the
+.Ql \&.
+and
+.Ql \&.\&.
+entries are validated and rewritten.
+.It
+Directory connectivity: directories not reachable from the root are
+reconnected in
+.Pa lost+found ,
+which is created when absent, or cleared.
+.It
+Reference counts: link counts are adjusted to the references found,
+and unattached inodes are cleared, releasing their blocks.
+.It
+Group summary information: the block and inode bitmaps and the group
+descriptor and superblock counters are rebuilt from what the earlier
+passes computed.
+.El
+.Pp
+Repairs are applied after confirmation, or automatically when
+.Fl y
+or
+.Fl p
+is given.
+The
+.Dq FLEX_BG
+and
+.Dq META_BG
+features and 64-bit block counts are supported.
+.Pp
+The options are as follows:
+.Bl -tag -width indent
+.It Fl b Ar number
+Use the superblock at the given block number instead of the primary
+superblock.
+When the primary superblock cannot be found, the backups are searched
+automatically.
+.It Fl C
+Skip the file system when it is marked clean.
+.It Fl f
+Check the file system even when marked clean.
+.It Fl n
+Assume a
+.Dq no
+answer to all repairs; the file system is never written.
+.It Fl p
+Preen the file system: fix what can be fixed safely without operator
+interaction and abort on anything that would require a judgement
+call.
+.It Fl y
+Assume a
+.Dq yes
+answer to all repairs.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Pp
+The exit status is a bit mask:
+1 indicates that the file system was modified,
+4 that problems were left uncorrected,
+and 8 an operational error (including usage errors).
+In preen mode a file system that was fully repaired exits 0,
+like
+.Xr fsck_ffs 8 .
+.Sh SEE ALSO
+.Xr ext2fs 4 ,
+.Xr dumpfs_ext2fs 8 ,
+.Xr fsck 8 ,
+.Xr fsck_ffs 8 ,
+.Xr newfs_ext2fs 8
+.Sh HISTORY
+The
+.Nm
+utility is currently under development and has not yet been released.
+.Sh AUTHORS
+.An -nosplit
+This software was developed by
+.An Benjamin Stürz Aq Mt benni@stuerz.xyz
+under sponsorship from the FreeBSD Foundation.
