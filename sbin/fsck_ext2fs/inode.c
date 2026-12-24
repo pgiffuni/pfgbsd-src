@@ -452,7 +452,7 @@ static int	ckinode_addr(struct ext2fs_dinode *, struct inodesc *);
  * in logical order.  Extent pointers cannot be cleared in place.
  */
 static int
-ckext_node(char *node, struct inodesc *idesc, uint32_t maxent)
+ckext_node(char *node, struct inodesc *idesc, uint32_t maxent, int depth)
 {
 	struct ext4_extent_header *eh = (struct ext4_extent_header *)node;
 	uint32_t bsize;
@@ -460,6 +460,16 @@ ckext_node(char *node, struct inodesc *idesc, uint32_t maxent)
 	int i, j, go;
 
 	bsize = 1024u << le32toh(disk.d_fs.e2fs_log_bsize);
+	/*
+	 * P1-3 completeness: bound the tree depth (ext4 allows at most
+	 * 5 levels) so a corrupt or cyclic tree cannot recurse forever.
+	 */
+	if (depth > 5) {
+		pwarn("I=%ju: EXTENT TREE TOO DEPTH (%d)\n",
+		    (uintmax_t)idesc->id_ino, depth);
+		uncorrected = 1;
+		return (KEEPON);
+	}
 	if (le16toh(eh->eh_magic) != EXT4_EXT_MAGIC ||
 	    le16toh(eh->eh_ecount) > le16toh(eh->eh_max) ||
 	    le16toh(eh->eh_ecount) > maxent) {
@@ -534,6 +544,14 @@ ckext_node(char *node, struct inodesc *idesc, uint32_t maxent)
 				if (go & STOP)
 					return (go);
 			}
+			/* P1-3: the index block must be a valid FS block. */
+			if (leaf >= (uint64_t)maxfsblock) {
+				pwarn("I=%ju: EXTENT INDEX BLOCK %ju OUT "
+				    "OF RANGE\n", (uintmax_t)idesc->id_ino,
+				    (uintmax_t)leaf);
+				uncorrected = 1;
+				return (KEEPON);
+			}
 			if ((buf = malloc(bsize)) == NULL)
 				err(8, "cannot allocate extent buffer");
 			if (ext2fs_bread(&disk, leaf, buf, bsize) !=
@@ -542,7 +560,7 @@ ckext_node(char *node, struct inodesc *idesc, uint32_t maxent)
 				continue;
 			}
 			go = ckext_node(buf, idesc,
-			    (bsize - sizeof(*eh) - 4) / 12);
+			    (bsize - sizeof(*eh) - 4) / 12, depth + 1);
 			free(buf);
 			if (go & STOP)
 				return (go);
@@ -573,7 +591,7 @@ ckinode(struct ext2fs_dinode *dp, struct inodesc *idesc)
 	    (mode == S_IFLNK && le32toh(dp->e2di_size) < EXT2_MAXSYMLINKLEN))
 		return (KEEPON);
 	if (le32toh(dp->e2di_flags) & EXT4_EXTENTS)
-		return (ckext_node((char *)dp->e2di_blocks, idesc, 4));
+		return (ckext_node((char *)dp->e2di_blocks, idesc, 4, 0));
 	if (idesc->id_type == ADDR || (mode != S_IFDIR && mode != S_IFREG))
 		return (ckinode_addr(dp, idesc));
 
