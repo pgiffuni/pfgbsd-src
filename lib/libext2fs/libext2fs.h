@@ -87,6 +87,15 @@ int ext2fs_sbverify(struct ext2fsd *);
  */
 int ext2fs_gdread(struct ext2fsd *);
 /*
+ * Physical filesystem block holding the number-th descriptor-table block,
+ * accounting for META_BG (descriptor blocks live in meta groups) and
+ * backup-superblock placement.  Exposed so higher-level code (fsck_ext2fs
+ * Pass 5) can mark the correct metadata blocks instead of assuming a
+ * contiguous gfirst+i layout.
+ */
+uint64_t ext2fs_cg_location(const struct ext2fsd *, int, uint32_t, uint32_t,
+    int, int);
+/*
  * Write the in-core group descriptor table back to disk, recomputing each
  * descriptor's checksum when metadata_csum/GDT_CSUM is active.  This is a
  * raw write: the caller must call ext2fs_flush() before publishing a

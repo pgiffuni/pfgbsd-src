@@ -55,7 +55,7 @@ ext2fs_cg_hassb(const struct ext2fsd *disk, int cg)
 }
 
 /* Filesystem block holding the number-th descriptor-table block. */
-static uint64_t
+uint64_t
 ext2fs_cg_location(const struct ext2fsd *disk, int number, uint32_t bsize,
     uint32_t bpg, int has64, int has_meta_bg)
 {
