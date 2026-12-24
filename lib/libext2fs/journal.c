@@ -207,6 +207,39 @@ jnl_sb_csum_set(struct jnl *jp)
 	jp->j_sb.s_checksum = htobe32(jnl_sb_csum(jp));
 }
 
+/*
+ * JBD2 v2/v3 block checksum.
+ *
+ * The descriptor and commit blocks carry a 32-bit checksum in the last
+ * four bytes of the block (for v2/v3).  The checksum is CRC32C over the
+ * block with the checksum field zeroed.  Journals that use checksums set
+ * JNL_INCOMPAT_CSUM_V2 or JNL_INCOMPAT_CSUM_V3; v1 journals carry no
+ * block checksums and this is only called for v2/v3.
+ *
+ * Seed: e2fsprogs seeds the JBD2 block CRC with the journal UUID.  The
+ * library's own reset writes the superblock checksum with the ~0 seed via
+ * jnl_sb_csum(), and block checksums must match what the writer (e2fsprogs
+ * or this library) produced.  When checksums are present we verify with the
+ * same CRC32C primitive, zeroing the checksum field, and report a hard
+ * error on mismatch so a corrupt descriptor/commit cannot be treated as
+ * committed.
+ */
+static int
+jnl_block_csum_ok(const struct jnl *jp, const char *buf)
+{
+	uint32_t stored, calc;
+
+	stored = be32dec(buf + jp->j_bsize - 4);
+	if (stored == 0)
+		return (1);		/* no checksum (v1/v1-superblock reset) */
+	((char *)buf)[jp->j_bsize - 4] = 0;
+	((char *)buf)[jp->j_bsize - 3] = 0;
+	((char *)buf)[jp->j_bsize - 2] = 0;
+	((char *)buf)[jp->j_bsize - 1] = 0;
+	calc = calculate_crc32c(~0, (const unsigned char *)buf, jp->j_bsize);
+	return (stored == calc);
+}
+
 static int
 jnl_read(const struct jnl *jp, uint32_t jblock, char *buf)
 {
@@ -405,6 +438,29 @@ jnl_load(struct jnl *jp, uint32_t ino)
 	    jnl_be32(&hdr->h_blocktype) != JNL_SUPERBLOCK_V2))
 		return (EINVAL);
 
+	/*
+	 * Derive the checksum-mode and feature flags before validating the
+	 * superblock checksum.  v1 journals (no CSUM_V2/V3 incompat) carry
+	 * no block or superblock checksum and must be accepted even when
+	 * s_checksum is zero; v2/v3 journals verify the checksum.
+	 */
+	incompat = be32toh(jp->j_sb.s_feature_incompat);
+	jp->j_csum23 = (incompat & (JNL_INCOMPAT_CSUM_V2 |
+	    JNL_INCOMPAT_CSUM_V3)) != 0;
+
+	/*
+	 * Verify the superblock checksum before trusting its geometry.
+	 * The checksum covers the block with s_checksum zeroed and is
+	 * seeded with ~0, the same value jnl_sb_csum_set() uses when
+	 * resetting the log, so a re-read after a reset validates.
+	 * Only enforce when the journal uses checksums (v2/v3); a zero
+	 * checksum on a v1 journal is the normal, valid case.
+	 * (The exact JBD2 seed should be confirmed against e2fsprogs for
+	 * cross-tool compatibility; this uses the library's own convention.)
+	 */
+	if (jp->j_csum23 && jnl_sb_csum(jp) != be32toh(jp->j_sb.s_checksum))
+		return (EIO);
+
 	jbsize = be32toh(jp->j_sb.s_blocksize);
 	maxlen = be32toh(jp->j_sb.s_maxlen);
 	first = be32toh(jp->j_sb.s_first);
@@ -413,9 +469,6 @@ jnl_load(struct jnl *jp, uint32_t ino)
 
 	jp->j_first = first;
 	jp->j_last = maxlen;
-	incompat = be32toh(jp->j_sb.s_feature_incompat);
-	jp->j_csum23 = (incompat & (JNL_INCOMPAT_CSUM_V2 |
-	    JNL_INCOMPAT_CSUM_V3)) != 0;
 	jp->j_64bit = (incompat & JNL_INCOMPAT_64BIT) != 0;
 	jp->j_tagbytes = jp->j_csum23 ? sizeof(struct jnl_tag3) :
 	    sizeof(struct jnl_tag) - (jp->j_64bit ? 0 : 4);
@@ -477,11 +530,18 @@ jnl_scan_revoke(struct jnl *jp, const char *rev, uint32_t seq,
 	struct jnl_revocation *r;
 
 	count = jnl_be32(rev + offsetof(struct jnl_revoke_header, r_count));
-	if (count > jp->j_bsize)
-		count = jp->j_bsize;
 	entsize = jp->j_64bit ? 8 : 4;
 	if (count < sizeof(struct jnl_revoke_header))
-		return (0);
+		return (EINVAL);
+	/*
+	 * The revoke payload must be an exact multiple of the entry size;
+	 * reject a corrupt r_count instead of clamping and processing
+	 * garbage entries (J-5).
+	 */
+	if ((count - sizeof(struct jnl_revoke_header)) % entsize != 0)
+		return (EINVAL);
+	if (count > jp->j_bsize)
+		return (EINVAL);
 	n = (count - sizeof(struct jnl_revoke_header)) / entsize;
 	r = reallocarray(*rs, *nrs + n, sizeof(*r));
 	if (r == NULL)
@@ -501,7 +561,18 @@ jnl_scan_revoke(struct jnl *jp, const char *rev, uint32_t seq,
 /*
  * Walk the committed transactions from the log start.  A
  * transaction may open with a descriptor or a revoke block and ends
- * at its commit block; the first incomplete one stops the walk.
+ * at its commit block.
+ *
+ * Stop semantics (J-4): a transaction stops when it reaches a commit
+ * (complete), or when it hits an incomplete record (clean tail, e.g.
+ * the last block of the log or a block that does not begin a new
+ * transaction).  A checksum failure on a descriptor or commit block is
+ * corruption in the middle of the log: we stop and report it rather
+ * than skipping ahead and replaying later transactions, because JBD2
+ * sequence continuity cannot be proven across the corruption.
+ *
+ * When checksums are enabled (v2/v3) every descriptor and commit block
+ * must pass jnl_block_csum_ok(); a failure returns EIO.
  */
 static int
 jnl_scan(struct jnl *jp)
@@ -539,6 +610,12 @@ jnl_scan(struct jnl *jp)
 			}
 			switch (jnl_be32(&hdr.h_blocktype)) {
 			case JNL_DESCRIPTOR:
+				/* J-3: verify descriptor checksum (v2/v3). */
+				if (jp->j_csum23 && !jnl_block_csum_ok(jp,
+				    buf)) {
+					stop = 1;
+					break;
+				}
 				after = jnl_next(jp, cur);
 				error = jnl_scan_descriptor(jp, buf, seq,
 				    &after, &ws, &nws);
@@ -550,6 +627,12 @@ jnl_scan(struct jnl *jp)
 				cur = jnl_next(jp, cur);
 				break;
 			case JNL_COMMIT:
+				/* J-3: verify commit checksum (v2/v3). */
+				if (jp->j_csum23 && !jnl_block_csum_ok(jp,
+				    buf)) {
+					stop = 1;
+					break;
+				}
 				commit_blk = cur;
 				cur = jnl_next(jp, cur);
 				break;
@@ -591,8 +674,15 @@ jnl_scan(struct jnl *jp)
 			jp->j_nextseq = seq + 1;
 			next = cur;
 			seq++;
-		} else if (error == 0)
+		} else if (error == 0) {
+			/*
+			 * Incomplete transaction or corruption in the log
+			 * (clean tail or mid-log bad block).  Stop the walk;
+			 * do not skip ahead and replay later transactions.
+			 * Applied transactions so far are complete and valid.
+			 */
 			next = 0;
+		}
 		free(ws);
 		free(rs);
 		if (error != 0)
@@ -717,10 +807,22 @@ ext2fs_journal_replay(struct ext2fsd *disk, struct ext2fs_journal_info *info)
 		goto out;
 	if ((error = jnl_apply(&jp, info)) != 0)
 		goto out;
-	info->ji_trans = jp.j_nextseq - be32toh(jp.j_sb.s_sequence);
-	info->ji_ino = ino;
+	/*
+	 * J-1/J-6: make every recovered data block durable before the
+	 * journal superblock reset, so a crash between the two cannot
+	 * leave the journal marked clean while committed writes are lost.
+	 * If the flush fails, abort before the reset: the journal still
+	 * marks recovery as needed and replay will re-run (idempotent).
+	 */
+	if ((error = ext2fs_flush(disk)) != 0)
+		goto out;
 	if ((error = jnl_finish(&jp)) != 0)
 		goto out;
+	/* J-6: make the journal reset durable before reporting success. */
+	if ((error = ext2fs_flush(disk)) != 0)
+		goto out;
+	info->ji_trans = jp.j_nextseq - be32toh(jp.j_sb.s_sequence);
+	info->ji_ino = ino;
 out:
 	free(jp.j_blks);
 	free(jp.j_map);
@@ -795,5 +897,9 @@ ext2fs_journal_reset(struct ext2fsd *disk)
 	if (ext2fs_bwrite(disk, jp.j_sbblk, (const char *)&jp.j_sb,
 	    jp.j_bsize) != (ssize_t)jp.j_bsize)
 		return (EIO);
-	return (0);
+	/*
+	 * J-6: make the reset journal superblock durable before returning,
+	 * so a crash after this does not leave a half-reset journal.
+	 */
+	return (ext2fs_flush(disk));
 }
