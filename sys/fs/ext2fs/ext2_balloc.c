@@ -275,8 +275,40 @@ ext2_balloc(struct inode *ip, e2fs_lbn_t lbn, int size, struct ucred *cred,
 		nbp->b_flags |= B_INVALONERR;
 		pdep = ext2_dep_create(ip, bp, EXT2_DEP_METADATA);
 		ndep = ext2_dep_create(ip, nbp, EXT2_DEP_NEWBLK);
-		if (pdep != NULL && ndep != NULL)
-			ext2_dep_link(pdep, ndep);
+		if (pdep == NULL || ndep == NULL) {
+			/*
+			 * Could not create both dependency objects (malloc
+			 * failure, buffer already carrying a dependency, or
+			 * unmount starting).  Do not proceed on ordinary
+			 * program-order writes: the new block is allocated but
+			 * unpublished and the required prerequisite
+			 * relationship cannot be recorded, so roll the
+			 * allocation back and fail before publishing the
+			 * parent.  Clean up whichever dependency was created.
+			 */
+			if (pdep != NULL)
+				ext2_dep_discard(bp);
+			if (ndep != NULL)
+				ext2_dep_discard(nbp);
+			ext2_rollback_unpublished(ip, pref, 1);
+			brelse(nbp);
+			brelse(bp);
+			return (EIO);
+		}
+		if ((error = ext2_dep_link(pdep, ndep)) != 0) {
+			/*
+			 * Link failed (cycle, depth limit, or the prereq
+			 * already has a dependent).  Do not publish the
+			 * parent on a partial ordering: roll back the new
+			 * block and clean up both dependencies.
+			 */
+			ext2_dep_discard(bp);
+			ext2_dep_discard(nbp);
+			ext2_rollback_unpublished(ip, pref, 1);
+			brelse(nbp);
+			brelse(bp);
+			return (error);
+		}
 		/*
 		 * With the relaxation enabled the new block goes out on the
 		 * flush path and its dependency stands until it lands; the
