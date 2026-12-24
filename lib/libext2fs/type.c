@@ -39,6 +39,13 @@ int ext2fs_disk_fillout_blank(struct ext2fsd *disk, const char *name)
 
 	ERROR(disk, NULL);
 
+	/*
+	 * Establish the invariant that d_fd is -1 when the disk is not
+	 * open, so ext2fs_disk_close() never closes a descriptor the
+	 * library does not own (e.g. stdin on a zeroed struct).
+	 */
+	disk->d_fd = -1;
+
 	oname = name;
 again:	if ((ret = stat(name, &st)) < 0) {
 		if (*name != '/') {
@@ -153,8 +160,17 @@ int ext2fs_disk_write(struct ext2fsd *disk)
 int ext2fs_disk_close(struct ext2fsd *disk)
 {
 	ERROR(disk, NULL);
-	close(disk->d_fd);
-	disk->d_fd = -1;
+
+	/*
+	 * Only close a descriptor the library actually opened and owns.
+	 * d_fd is -1 when the disk was never opened (fillout_blank
+	 * failure) or has already been closed; closing it unconditionally
+	 * could close stdin (fd 0) or a descriptor the caller owns.
+	 */
+	if (disk->d_fd >= 0) {
+		close(disk->d_fd);
+		disk->d_fd = -1;
+	}
 
 	free(disk->d_gd);
 	disk->d_gd = NULL;

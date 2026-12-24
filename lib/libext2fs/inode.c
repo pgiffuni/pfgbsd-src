@@ -87,6 +87,13 @@ ext2fs_iget(struct ext2fsd *disk, ino_t ino, struct ext2fs_dinode *di)
 		ERROR(disk, "inode read failed");
 		return (-1);
 	}
+	/*
+	 * Zero the whole inode before copying so fields beyond the on-disk
+	 * inode size (isize, which can be smaller than sizeof(*di) for
+	 * revision 0 128-byte inodes) are well-defined instead of retaining
+	 * whatever the caller's struct held from a previous read.
+	 */
+	memset(di, 0, sizeof(*di));
 	memcpy(di, buf + boff, isize < sizeof(*di) ? isize : sizeof(*di));
 	free(buf);
 	return (0);
