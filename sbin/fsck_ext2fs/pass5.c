@@ -156,28 +156,6 @@ if (ext2fs_cg_hassb(&disk, g))
 			pwarn("GROUP %u: BLOCK BITMAP UNREADABLE\n", g);
 			goto inodebitmap;
 		}
-		/*
-		 * P5-3: verify the on-disk block bitmap's checksum before
-		 * trusting it.  A mismatch means the bitmap itself is
-		 * corrupt; rebuild it from exp instead of comparing against
-		 * corrupt data (which would report false differences).
-		 * GDT_CSUM-only filesystems do not store a separate bitmap
-		 * csum, so verification is skipped for them.
-		 */
-		if ((rocompat & EXT2F_ROCOMPAT_METADATA_CKSUM) != 0) {
-			uint32_t want = ext2_bitmap_csum_value(disk.d_csum_seed,
-			    bmap, bpg / 8);
-			uint32_t stored = ((uint32_t)le16toh(
-			    gd->ext4bgd_b_bmap_csum_hi) << 16) |
-			    le16toh(gd->ext4bgd_b_bmap_csum);
-
-			if (want != stored) {
-				pwarn("GROUP %u: BLOCK BITMAP CHECKSUM "
-				    "WRONG (rebuilding)\n", g);
-				memcpy(bmap, exp, bsize);
-				bmdiff = 1;
-			}
-		}
 		int bmcorrupt;
 
 		bmdiff = 0;
@@ -312,7 +290,28 @@ inodebitmap:
 			}
 		}
 		}
+		int imcorrupt;
+
 		bmdiff = 0;
+		imcorrupt = 0;
+		/*
+		 * P5-3: verify the on-disk inode bitmap checksum before
+		 * trusting it (same treatment as the block bitmap).
+		 */
+		if ((rocompat & EXT2F_ROCOMPAT_METADATA_CKSUM) != 0) {
+			uint32_t want = ext2_bitmap_csum_value(disk.d_csum_seed,
+			    bmap, ipg / 8);
+			uint32_t stored = ((uint32_t)le16toh(
+			    gd->ext4bgd_i_bmap_csum_hi) << 16) |
+			    le16toh(gd->ext4bgd_i_bmap_csum);
+
+			if (want != stored) {
+				pwarn("GROUP %u: INODE BITMAP CHECKSUM "
+				    "WRONG (rebuilding)\n", g);
+				memcpy(bmap, exp, bsize);
+				imcorrupt = 1;
+			}
+		}
 		for (i = 0; i < ipg; i++) {
 			if (isset(exp, i) && isclr(bmap, i)) {
 				pwarn("GROUP %u: INODE %ju MARKED FREE "
@@ -326,6 +325,8 @@ inodebitmap:
 				bmdiff++;
 			}
 		}
+		if (imcorrupt != 0 && bmdiff == 0)
+			bmdiff = 1;	/* force rebuild from exp */
 		if (bmdiff != 0 && dofix(&idesc, "FIX INODE BITMAP") != 0) {
 			memcpy(bmap, exp, bsize);
 			if (ext2fs_bwrite(&disk, gd_i_bitmap(gd),
