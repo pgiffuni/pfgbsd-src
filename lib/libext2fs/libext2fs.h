@@ -72,6 +72,13 @@ int ext2fs_disk_write(struct ext2fsd *);
 int ext2fs_sbread(struct ext2fsd *);
 /* low level superblock read/write functions */
 int ext2fs_sbget(int, struct ext2fs **, off_t, int);
+/*
+ * Write the in-core superblock to the byte offset "loc".  This is a raw
+ * write: it does not flush, so the caller must call ext2fs_flush() before
+ * publishing any dependent write (e.g. a group descriptor or inode that
+ * references this superblock) and to make it durable before reporting
+ * success.  Returns 0 on success, or -1 with errno set on failure.
+ */
 int ext2fs_sbwrite(struct ext2fsd *, off_t);
 int ext2fs_sbverify(struct ext2fsd *);
 
@@ -79,6 +86,14 @@ int ext2fs_sbverify(struct ext2fsd *);
  * group.c
  */
 int ext2fs_gdread(struct ext2fsd *);
+/*
+ * Write the in-core group descriptor table back to disk, recomputing each
+ * descriptor's checksum when metadata_csum/GDT_CSUM is active.  This is a
+ * raw write: the caller must call ext2fs_flush() before publishing a
+ * dependent write (e.g. the superblock counters that reference these
+ * descriptors) and to make it durable before reporting success.
+ * Returns 0 on success, or -1 with errno set on failure.
+ */
 int ext2fs_gdwrite(struct ext2fsd *);
 int ext2fs_cg_hassb(const struct ext2fsd *, int);
 
@@ -86,6 +101,14 @@ int ext2fs_cg_hassb(const struct ext2fsd *, int);
  * block.c
  */
 ssize_t ext2fs_bread(struct ext2fsd *, uint64_t, void *, size_t);
+/*
+ * Write "size" bytes at filesystem block "blkno" (bounds-checked against
+ * the filesystem).  This is a raw write and does not flush; the caller
+ * must call ext2fs_flush() before publishing a dependent write and to
+ * make the data durable before reporting success.  Returns the number of
+ * bytes written, or -1 with errno set (e.g. EINVAL if the block range is
+ * outside the filesystem).
+ */
 ssize_t ext2fs_bwrite(struct ext2fsd *, uint64_t, const void *, size_t);
 
 /*
@@ -112,6 +135,12 @@ int ext2fs_journal_reset(struct ext2fsd *);
  */
 int ext2fs_iget(struct ext2fsd *, ino_t, struct ext2fs_dinode *);
 int ext2fs_iput(struct ext2fsd *, ino_t, const struct ext2fs_dinode *);
+/*
+ * Write the inode di back to its on-disk slot, recomputing its metadata
+ * checksum when metadata_csum is active.  Raw write: the caller must
+ * ext2fs_flush() before publishing dependents and before reporting
+ * success.  Returns 0 on success, -1 with errno on failure.
+ */
 int ext2fs_icsum(struct ext2fsd *, ino_t);
 
 /*
