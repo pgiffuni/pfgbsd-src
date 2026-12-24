@@ -304,13 +304,13 @@ ext2_dep_link(struct ext2_dep *dep, struct ext2_dep *prereq)
 
 	if (dep == NULL || prereq == NULL)
 		return (0);
+	sd = dep->dep_sd;
 	if (dep == prereq) {
 		EXT2_SOFTDEP_UNLOCK(sd);
 		SDT_PROBE2(ext2fs, ext2fs, ext2_dep_link_error,
 		    dep_link_error, dep->dep_type, ELOOP);
 		return (ELOOP);
 	}
-	sd = dep->dep_sd;
 
 	EXT2_SOFTDEP_LOCK(sd);
 	if (prereq->dep_state != EXT2_DEP_PENDING) {
