@@ -89,6 +89,14 @@ ssize_t ext2fs_bread(struct ext2fsd *, uint64_t, void *, size_t);
 ssize_t ext2fs_bwrite(struct ext2fsd *, uint64_t, const void *, size_t);
 
 /*
+ * Flush the disk file descriptor to stable storage after a batch of
+ * writes, before publishing a dependent write that must not be reordered
+ * ahead of them.  Returns 0 on success, or the errno from fsync() on
+ * failure; callers must abort before publishing on non-zero.
+ */
+int ext2fs_flush(struct ext2fsd *);
+
+/*
  * journal.c
  */
 struct ext2fs_journal_info {
