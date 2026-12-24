@@ -60,16 +60,16 @@ SDT_PROVIDER_DEFINE(ext2fs);
  * arg0: verbosity. Higher numbers give more verbose messages
  * arg1: Textual message
  */
-SDT_PROBE_DEFINE2(ext2fs, , alloc, trace, "int", "char*");
-SDT_PROBE_DEFINE3(ext2fs, , alloc, ext2_reallocblks_realloc,
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2_alloc, alloc_trace, "int", "char*");
+SDT_PROBE_DEFINE3(ext2fs, ext2fs, ext2_reallocblks, ext2_reallocblks_realloc,
     "ino_t", "e2fs_lbn_t", "e2fs_lbn_t");
-SDT_PROBE_DEFINE1(ext2fs, , alloc, ext2_reallocblks_bap, "uint32_t");
-SDT_PROBE_DEFINE1(ext2fs, , alloc, ext2_reallocblks_blkno, "e2fs_daddr_t");
-SDT_PROBE_DEFINE2(ext2fs, , alloc, ext2_b_bitmap_validate_error, "char*", "int");
-SDT_PROBE_DEFINE3(ext2fs, , alloc, ext2_nodealloccg_bmap_corrupted,
+SDT_PROBE_DEFINE1(ext2fs, ext2fs, ext2_reallocblks, ext2_reallocblks_bap, "uint32_t");
+SDT_PROBE_DEFINE1(ext2fs, ext2fs, ext2_reallocblks, ext2_reallocblks_blkno, "e2fs_daddr_t");
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2_b_bitmap_validate, ext2_b_bitmap_validate_error, "char*", "int");
+SDT_PROBE_DEFINE3(ext2fs, ext2fs, ext2_nodealloccg, ext2_nodealloccg_bmap_corrupted,
     "int", "daddr_t", "char*");
-SDT_PROBE_DEFINE2(ext2fs, , alloc, ext2_blkfree_bad_block, "ino_t", "e4fs_daddr_t");
-SDT_PROBE_DEFINE2(ext2fs, , alloc, ext2_vfree_doublefree, "char*", "ino_t");
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2_blkfree, ext2_blkfree_bad_block, "ino_t", "e4fs_daddr_t");
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2_vfree, ext2_vfree_doublefree, "char*", "ino_t");
 
 /*
  * SDT probes for inode allocation/free: state transitions with
@@ -158,7 +158,7 @@ ext2_alloc(struct inode *ip, daddr_t lbn, e4fs_daddr_t bpref, int size,
 nospace:
 	mtx_assert(EXT2_MTX(ump), MA_OWNED);
 	EXT2_UNLOCK(ump);
-	SDT_PROBE2(ext2fs, , alloc, trace, 1, "cannot allocate data block");
+	SDT_PROBE2(ext2fs, ext2fs, ext2_alloc, alloc_trace, 1, "cannot allocate data block");
 	return (ENOSPC);
 }
 
@@ -178,7 +178,7 @@ ext2_alloc_meta(struct inode *ip)
 	    ext2_alloccg);
 	if (0 == blk) {
 		EXT2_UNLOCK(ip->i_ump);
-		SDT_PROBE2(ext2fs, , alloc, trace, 1, "cannot allocate meta block");
+		SDT_PROBE2(ext2fs, ext2fs, ext2_alloc_meta, alloc_trace, 1, "cannot allocate meta block");
 	}
 
 	return (blk);
@@ -722,7 +722,7 @@ ext2_reallocblks(struct vop_reallocblks_args *ap)
 	 * block pointers in the inode and indirect blocks associated
 	 * with the file.
 	 */
-	SDT_PROBE3(ext2fs, , alloc, ext2_reallocblks_realloc,
+	SDT_PROBE3(ext2fs, ext2fs, ext2_reallocblks, ext2_reallocblks_realloc,
 	    ip->i_number, start_lbn, end_lbn);
 	blkno = newblk;
 	for (bap = &sbap[soff], i = 0; i < len; i++, blkno += fs->e2fs_fpb) {
@@ -734,7 +734,7 @@ ext2_reallocblks(struct vop_reallocblks_args *ap)
 		if (buflist->bs_children[i]->b_blkno != fsbtodb(fs, *bap))
 			panic("ext2_reallocblks: alloc mismatch");
 #endif
-		SDT_PROBE1(ext2fs, , alloc, ext2_reallocblks_bap, *bap);
+		SDT_PROBE1(ext2fs, ext2fs, ext2_reallocblks, ext2_reallocblks_bap, *bap);
 		*bap++ = blkno;
 	}
 	/*
@@ -764,7 +764,7 @@ ext2_reallocblks(struct vop_reallocblks_args *ap)
 		ext2_blkfree(ip, dbtofsb(fs, buflist->bs_children[i]->b_blkno),
 		    fs->e2fs_bsize);
 		buflist->bs_children[i]->b_blkno = fsbtodb(fs, blkno);
-		SDT_PROBE1(ext2fs, , alloc, ext2_reallocblks_blkno, blkno);
+		SDT_PROBE1(ext2fs, ext2fs, ext2_reallocblks, ext2_reallocblks_blkno, blkno);
 	}
 
 	return (0);
@@ -912,7 +912,7 @@ ext2_valloc(struct vnode *pvp, int mode, struct ucred *cred, struct vnode **vpp)
 
 noinodes:
 	EXT2_UNLOCK(ump);
-	SDT_PROBE2(ext2fs, , alloc, trace, 1, "out of inodes");
+	SDT_PROBE2(ext2fs, ext2fs, ext2_valloc, alloc_trace, 1, "out of inodes");
 	return (ENOSPC);
 }
 
@@ -1398,7 +1398,7 @@ ext2_b_bitmap_validate(struct m_ext2fs *fs, struct buf *bp, int cg)
 	/* Check block bitmap block number */
 	offset = e2fs_gd_get_b_bitmap(gd) - group_first_block;
 	if (offset >= max_bit || !isset(bp->b_data, offset)) {
-		SDT_PROBE2(ext2fs, , alloc, ext2_b_bitmap_validate_error,
+		SDT_PROBE2(ext2fs, ext2fs, ext2_b_bitmap_validate, ext2_b_bitmap_validate_error,
 		    "bad block bitmap, group", cg);
 		return (EINVAL);
 	}
@@ -1406,7 +1406,7 @@ ext2_b_bitmap_validate(struct m_ext2fs *fs, struct buf *bp, int cg)
 	/* Check inode bitmap block number */
 	offset = e2fs_gd_get_i_bitmap(gd) - group_first_block;
 	if (offset >= max_bit || !isset(bp->b_data, offset)) {
-		SDT_PROBE2(ext2fs, , alloc, ext2_b_bitmap_validate_error,
+		SDT_PROBE2(ext2fs, ext2fs, ext2_b_bitmap_validate, ext2_b_bitmap_validate_error,
 		    "bad inode bitmap", cg);
 		return (EINVAL);
 	}
@@ -1414,7 +1414,7 @@ ext2_b_bitmap_validate(struct m_ext2fs *fs, struct buf *bp, int cg)
 	/* Check inode table */
 	offset = e2fs_gd_get_i_tables(gd) - group_first_block;
 	if (offset >= max_bit || offset + fs->e2fs_itpg >= max_bit) {
-		SDT_PROBE2(ext2fs, , alloc, ext2_b_bitmap_validate_error,
+		SDT_PROBE2(ext2fs, ext2fs, ext2_b_bitmap_validate, ext2_b_bitmap_validate_error,
 		    "bad inode table, group", cg);
 		return (EINVAL);
 	}
@@ -1839,8 +1839,8 @@ ext2_nodealloccg(struct inode *ip, int cg, daddr_t ipref, int mode)
 		start = 0;
 		loc = memcchr(&ibp[start], 0xff, len);
 		if (loc == NULL) {
-			SDT_PROBE3(ext2fs, , alloc,
-			    ext2_nodealloccg_bmap_corrupted, cg, ipref,
+			SDT_PROBE3(ext2fs, ext2fs, ext2_nodealloccg, ext2_nodealloccg_bmap_corrupted,
+			    cg, ipref,
 			    fs->e2fs_fsmnt);
 			brelse(bp);
 			EXT2_LOCK(ump);
@@ -1890,7 +1890,7 @@ ext2_blkfree(struct inode *ip, e4fs_daddr_t bno, long size)
 	ump = ip->i_ump;
 	cg = dtog(fs, bno);
 	if (bno >= fs->e2fs_bcount) {
-		SDT_PROBE2(ext2fs, , alloc, ext2_blkfree_bad_block,
+		SDT_PROBE2(ext2fs, ext2fs, ext2_blkfree, ext2_blkfree_bad_block,
 		    ip->i_number, bno);
 		return;
 	}
@@ -1965,7 +1965,7 @@ ext2_vfree(struct vnode *pvp, ino_t ino, int mode)
 	}
 	ibp = (char *)bp->b_data;
 	if (isclr(ibp, ino_idx)) {
-		SDT_PROBE2(ext2fs, , alloc, ext2_vfree_doublefree,
+		SDT_PROBE2(ext2fs, ext2fs, ext2_vfree, ext2_vfree_doublefree,
 		    fs->e2fs_fsmnt, ino_idx);
 		brelse(bp);
 		return (ENOENT);

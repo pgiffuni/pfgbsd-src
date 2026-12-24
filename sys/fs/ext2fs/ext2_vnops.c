@@ -97,7 +97,7 @@ SDT_PROVIDER_DECLARE(ext2fs);
  * arg0: verbosity. Higher numbers give more verbose messages
  * arg1: Textual message
  */
-SDT_PROBE_DEFINE2(ext2fs, , vnops, trace, "int", "char*");
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2_vnops, vnops_trace, "int", "char*");
 
 static int	ext2_makeinode(int mode, struct vnode *, struct vnode **, struct componentname *);
 static void ext2_itimes_locked(struct vnode *);
@@ -829,7 +829,7 @@ abortit:
 	 * not call us in that case.  Temporarily just warn if they do.
 	 */
 	if (fvp == tvp) {
-		SDT_PROBE2(ext2fs, , vnops, trace, 1,
+		SDT_PROBE2(ext2fs, ext2fs, ext2_vnops, vnops_trace, 1,
 		    "rename: fvp == tvp (can't happen)");
 		error = 0;
 		goto abortit;

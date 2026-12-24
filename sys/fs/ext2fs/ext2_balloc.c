@@ -446,6 +446,6 @@ nospace:
 	/* Both paths into this label leave EXT2_LOCK held. */
 	brelse(bp);
 	EXT2_UNLOCK(ump);
-	SDT_PROBE2(ext2fs, , alloc, trace, 1, "cannot allocate data block");
+	SDT_PROBE2(ext2fs, ext2fs, ext2_balloc, alloc_trace, 1, "cannot allocate data block");
 	return (ENOSPC);
 }

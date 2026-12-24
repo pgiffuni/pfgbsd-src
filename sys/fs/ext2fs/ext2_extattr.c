@@ -53,7 +53,7 @@ SDT_PROVIDER_DECLARE(ext2fs);
  * arg0: verbosity. Higher numbers give more verbose messages
  * arg1: Textual message
  */
-SDT_PROBE_DEFINE2(ext2fs, , trace, extattr, "int", "char*");
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2_extattr_name_to_bsd, extattr_trace, "int", "char*");
 
 static int
 ext2_extattr_attrnamespace_to_bsd(int attrnamespace)
@@ -96,7 +96,7 @@ ext2_extattr_name_to_bsd(int attrnamespace, const char *name, int* name_len)
 	 * XXX: Not all linux namespaces are mapped to bsd for now,
 	 * return NULL, which will be converted to ENOTSUP on upper layer.
 	 */
-	SDT_PROBE2(ext2fs, , trace, extattr, 1,
+	SDT_PROBE2(ext2fs, ext2fs, ext2_extattr_name_to_bsd, extattr_trace, 1,
 	    "can not convert ext2fs name to bsd namespace");
 
 	return (NULL);

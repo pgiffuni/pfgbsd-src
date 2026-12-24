@@ -46,7 +46,7 @@ SDT_PROVIDER_DECLARE(ext2fs);
  * arg0: verbosity. Higher numbers give more verbose messages
  * arg1: Textual message
  */
-SDT_PROBE_DEFINE2(ext2fs, , trace, inode_cnv, "int", "char*");
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2_ei2i, inode_cnv_trace, "int", "char*");
 
 #ifdef EXT2FS_PRINT_EXTENTS
 void
@@ -152,7 +152,7 @@ ext2_ei2i(struct ext2fs_dinode *ei, struct inode *ip)
 	if ((ip->i_number < EXT2_FIRST_INO(fs) && ip->i_number != EXT2_ROOTINO) ||
 	    (ip->i_number < EXT2_ROOTINO) ||
 	    (ip->i_number > le32toh(fs->e2fs->e2fs_icount))) {
-		SDT_PROBE2(ext2fs, , trace, inode_cnv, 1, "bad inode number");
+		SDT_PROBE2(ext2fs, ext2fs, ext2_ei2i, inode_cnv_trace, 1, "bad inode number");
 		return (EINVAL);
 	}
 
@@ -174,7 +174,7 @@ ext2_ei2i(struct ext2fs_dinode *ei, struct inode *ip)
 	    le16toh(ei->e2di_mode);
 	if (ip->i_number == EXT2_ROOTINO &&
 	    (ip->i_nlink < 2 || !S_ISDIR(ip->i_mode))) {
-		SDT_PROBE2(ext2fs, , trace, inode_cnv, 1, "root inode invalid");
+		SDT_PROBE2(ext2fs, ext2fs, ext2_ei2i, inode_cnv_trace, 1, "root inode invalid");
 		return (EINVAL);
 	}
 
@@ -183,7 +183,7 @@ ext2_ei2i(struct ext2fs_dinode *ei, struct inode *ip)
 	if (EXT2_INODE_SIZE(fs) > E2FS_REV0_INODE_SIZE) {
 		if (E2FS_REV0_INODE_SIZE + ei_extra_isize_le >
 		    EXT2_INODE_SIZE(fs) || (ei_extra_isize_le & 3)) {
-			SDT_PROBE2(ext2fs, , trace, inode_cnv, 1,
+			SDT_PROBE2(ext2fs, ext2fs, ext2_ei2i, inode_cnv_trace, 1,
 			    "bad extra inode size");
 			return (EINVAL);
 		}
@@ -300,7 +300,7 @@ ext2_i2ei(struct inode *ip, struct ext2fs_dinode *ei)
 	ei->e2di_flags |= htole32((ip->i_flag & IN_E4EXTENTS) ? EXT4_EXTENTS : 0);
 	if (ip->i_blocks > ~0U &&
 	    !EXT2_HAS_RO_COMPAT_FEATURE(fs, EXT2F_ROCOMPAT_HUGE_FILE)) {
-		SDT_PROBE2(ext2fs, , trace, inode_cnv, 1, "i_blocks value is out of range");
+		SDT_PROBE2(ext2fs, ext2fs, ext2_i2ei, inode_cnv_trace, 1, "i_blocks value is out of range");
 		return (EIO);
 	}
 	if (ip->i_blocks <= 0xffffffffffffULL) {

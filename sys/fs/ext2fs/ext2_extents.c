@@ -54,8 +54,8 @@ SDT_PROVIDER_DECLARE(ext2fs);
  * arg0: verbosity. Higher numbers give more verbose messages
  * arg1: Textual message
  */
-SDT_PROBE_DEFINE2(ext2fs, , trace, extents, "int", "char*");
-SDT_PROBE_DEFINE3(ext2fs, , alloc, ext4_reallocblks_realloc, "int", "int",
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext4_ext_check_header, extents_trace, "int", "char*");
+SDT_PROBE_DEFINE3(ext2fs, ext2fs, ext4_ext_realloc_extent, ext4_reallocblks_realloc, "int", "int",
     "int");
 
 static MALLOC_DEFINE(M_EXT2EXTENTS, "ext2_extents", "EXT2 extents");
@@ -478,7 +478,8 @@ ext4_ext_check_header(struct inode *ip, struct ext4_extent_header *eh,
 	return (0);
 
 corrupted:
-	SDT_PROBE2(ext2fs, , trace, extents, 1, error_msg);
+	SDT_PROBE2(ext2fs, ext2fs, ext4_ext_check_header, extents_trace, 1,
+    error_msg);
 	return (EIO);
 }
 
@@ -637,7 +638,7 @@ ext4_ext_find_extent(struct inode *ip, daddr_t block,
 
 		ppos++;
 		if (ppos > depth) {
-			SDT_PROBE2(ext2fs, , trace, extents, 1,
+			SDT_PROBE2(ext2fs, ext2fs, ext4_ext_find_extent, extents_trace, 1,
 			    "ppos > depth => extent corrupted");
 			error = EIO;
 			brelse(bp);
@@ -850,15 +851,15 @@ ext4_ext_insert_index(struct inode *ip, struct ext4_extent_path *path,
 	int len;
 
 	if (lblk == le32toh(path->ep_index->ei_blk)) {
-		SDT_PROBE2(ext2fs, , trace, extents, 1,
+		SDT_PROBE2(ext2fs, ext2fs, ext4_ext_insert_index, extents_trace, 1,
 		    "lblk == index blk => extent corrupted");
 		return (EIO);
 	}
 
 	if (le16toh(path->ep_header->eh_ecount) >=
 	    le16toh(path->ep_header->eh_max)) {
-		SDT_PROBE2(ext2fs, , trace, extents, 1,
-		    "ecout > maxcount => extent corrupted");
+		SDT_PROBE2(ext2fs, ext2fs, ext4_ext_insert_index, extents_trace, 1,
+		    "lblk == index blk => extent corrupted");
 		return (EIO);
 	}
 
@@ -875,7 +876,7 @@ ext4_ext_insert_index(struct inode *ip, struct ext4_extent_path *path,
 		memmove(idx + 1, idx, len * sizeof(struct ext4_extent_index));
 
 	if (idx > EXT_MAX_INDEX(path->ep_header)) {
-		SDT_PROBE2(ext2fs, , trace, extents, 1,
+		SDT_PROBE2(ext2fs, ext2fs, ext4_ext_insert_index, extents_trace, 1,
 		    "index is out of range => extent corrupted");
 		return (EIO);
 	}
@@ -945,7 +946,7 @@ ext4_ext_split(struct inode *ip, struct ext4_extent_path *path,
 	 * We will split at current extent for now.
 	 */
 	if (path[depth].ep_ext > EXT_MAX_EXTENT(path[depth].ep_header)) {
-		SDT_PROBE2(ext2fs, , trace, extents, 1,
+		SDT_PROBE2(ext2fs, ext2fs, ext4_ext_split, extents_trace, 1,
 		    "extent is out of range => extent corrupted");
 		return (EIO);
 	}
@@ -983,7 +984,7 @@ ext4_ext_split(struct inode *ip, struct ext4_extent_path *path,
 
 	if (le16toh(path[depth].ep_header->eh_ecount) >
 	    le16toh(path[depth].ep_header->eh_max)) {
-		SDT_PROBE2(ext2fs, , trace, extents, 1,
+		SDT_PROBE2(ext2fs, ext2fs, ext4_ext_split, extents_trace, 1,
 		    "extents count out of range => extent corrupted");
 		error = EIO;
 		goto cleanup;
@@ -1978,7 +1979,7 @@ ext4_ext_rm_leaf(struct inode *ip, struct ext4_extent_path *path,
 
 	eh = path[depth].ep_header;
 	if (!eh) {
-		SDT_PROBE2(ext2fs, , trace, extents, 1,
+		SDT_PROBE2(ext2fs, ext2fs, ext4_ext_rm_leaf, extents_trace, 1,
 		    "bad header => extent corrupted");
 		return (EIO);
 	}
@@ -2080,7 +2081,7 @@ ext4_read_extent_tree_block(struct inode *ip, e4fs_daddr_t pblk,
 
 	eh = ext4_ext_block_header(bp->b_data);
 	if (le16toh(eh->eh_depth) != depth) {
-		SDT_PROBE2(ext2fs, , trace, extents, 1,
+		SDT_PROBE2(ext2fs, ext2fs, ext4_read_extent_tree_block, extents_trace, 1,
 		    "unexpected eh_depth");
 		goto err;
 	}
@@ -2368,7 +2369,7 @@ ext4_reallocblks(struct vop_reallocblks_args *ap)
 	/* The new run is reachable from the on-disk inode. */
 	ext2_alloc_transition(&ctx, EXT2_ALLOC_PUBLISHED);
 
-	SDT_PROBE3(ext2fs, , alloc, ext4_reallocblks_realloc,
+	SDT_PROBE3(ext2fs, ext2fs, ext4_ext_realloc_extent, ext4_reallocblks_realloc,
 	    ip->i_number, start_lbn, old_start);
 
 	/*

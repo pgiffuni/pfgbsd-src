@@ -33,6 +33,7 @@
 #include <sys/mount.h>
 #include <sys/malloc.h>
 #include <sys/mutex.h>
+#include <sys/sdt.h>
 #include <sys/vnode.h>
 #include <sys/sysctl.h>
 #include <machine/atomic.h>
@@ -45,6 +46,27 @@
 #include <fs/ext2fs/ext2_softdep.h>
 
 MALLOC_DEFINE(M_EXT2SOFTSDEP, "ext2softdep", "Ext2 soft dependencies");
+
+SDT_PROVIDER_DECLARE(ext2fs);
+
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2_dep_create, dep_create,
+    "ino_t", "uint8_t");
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2_dep_link, dep_link,
+    "uint8_t", "uint8_t");
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2_dep_link_error, dep_link_error,
+    "uint8_t", "int");
+SDT_PROBE_DEFINE1(ext2fs, ext2fs, ext2_dep_satisfy, dep_satisfy,
+    "uint8_t");
+SDT_PROBE_DEFINE1(ext2fs, ext2fs, ext2_dep_cancel, dep_cancel,
+    "uint8_t");
+SDT_PROBE_DEFINE1(ext2fs, ext2fs, ext2_dep_drive, dep_drive,
+    "uint8_t");
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2_dep_drive_error, dep_drive_error,
+    "uint8_t", "int");
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2_dep_defer, dep_defer,
+    "uint8_t", "uint8_t");
+SDT_PROBE_DEFINE1(ext2fs, ext2fs, ext2_dep_unmount_pending,
+    dep_unmount_pending, "uint32_t");
 
 static const char *ext2_dep_typenames[] = {
 	[EXT2_DEP_NEWBLK]	= "newblk",
@@ -196,6 +218,9 @@ ext2_dep_create(struct inode *ip, struct buf *bp, uint8_t type)
 	EXT2_SET_BP_DEP(bp, dep);
 	EXT2_SOFTDEP_UNLOCK(sd);
 
+	SDT_PROBE2(ext2fs, ext2fs, ext2_dep_create, dep_create,
+	    ip->i_number, dep->dep_type);
+
 	return (dep);
 }
 
@@ -279,8 +304,12 @@ ext2_dep_link(struct ext2_dep *dep, struct ext2_dep *prereq)
 
 	if (dep == NULL || prereq == NULL)
 		return (0);
-	if (dep == prereq)
+	if (dep == prereq) {
+		EXT2_SOFTDEP_UNLOCK(sd);
+		SDT_PROBE2(ext2fs, ext2fs, ext2_dep_link_error,
+		    dep_link_error, dep->dep_type, ELOOP);
 		return (ELOOP);
+	}
 	sd = dep->dep_sd;
 
 	EXT2_SOFTDEP_LOCK(sd);
@@ -293,16 +322,22 @@ ext2_dep_link(struct ext2_dep *dep, struct ext2_dep *prereq)
 	for (depth = 0; cur != NULL; depth++) {
 		if (cur == dep) {
 			EXT2_SOFTDEP_UNLOCK(sd);
+			SDT_PROBE2(ext2fs, ext2fs, ext2_dep_link_error,
+				    dep_link_error, dep->dep_type, ELOOP);
 			return (ELOOP);
 		}
 		if (depth >= EXT2_DEP_MAXDEPTH) {
 			EXT2_SOFTDEP_UNLOCK(sd);
-			return (ELOOP);
-		}
+			SDT_PROBE2(ext2fs, ext2fs, ext2_dep_link_error,
+				    dep_link_error, dep->dep_type, ELOOP);
+				return (ELOOP);
+			}
 		cur = cur->dep_prereq;
 	}
 	if (dep->dep_prereq != NULL) {
 		EXT2_SOFTDEP_UNLOCK(sd);
+		SDT_PROBE2(ext2fs, ext2fs, ext2_dep_link_error,
+		    dep_link_error, dep->dep_type, EINVAL);
 		return (EINVAL);
 	}
 
@@ -310,11 +345,15 @@ ext2_dep_link(struct ext2_dep *dep, struct ext2_dep *prereq)
 	if (prereq->dep_dependent != NULL) {
 		dep->dep_prereq = NULL;
 		EXT2_SOFTDEP_UNLOCK(sd);
+		SDT_PROBE2(ext2fs, ext2fs, ext2_dep_link_error,
+		    dep_link_error, dep->dep_type, EINVAL);
 		return (EINVAL);
 	}
 	prereq->dep_dependent = dep;
 	ext2_dep_ref_locked(prereq);
 	error = 0;
+	SDT_PROBE2(ext2fs, ext2fs, ext2_dep_link, dep_link,
+	    dep->dep_type, prereq->dep_type);
 	EXT2_SOFTDEP_UNLOCK(sd);
 
 	return (error);
@@ -362,6 +401,8 @@ ext2_dep_satisfy(struct ext2_dep *dep)
 	    ("ext2_dep_satisfy: %s already terminal",
 		    ext2_dep_typenames[dep->dep_type]));
 	dep->dep_state = EXT2_DEP_SATISFIED;
+	SDT_PROBE1(ext2fs, ext2fs, ext2_dep_satisfy, dep_satisfy,
+	    dep->dep_type);
 	if (dep->dep_bp != NULL) {
 		EXT2_BP_DEP_CLEAR(dep->dep_bp);
 		dep->dep_bp = NULL;
@@ -390,6 +431,8 @@ ext2_dep_cancel(struct ext2_dep *dep)
 	    ("ext2_dep_cancel: %s already terminal",
 		    ext2_dep_typenames[dep->dep_type]));
 	dep->dep_state = EXT2_DEP_CANCELLED;
+	SDT_PROBE1(ext2fs, ext2fs, ext2_dep_cancel, dep_cancel,
+	    dep->dep_type);
 	if (dep->dep_bp != NULL) {
 		EXT2_BP_DEP_CLEAR(dep->dep_bp);
 		dep->dep_bp = NULL;

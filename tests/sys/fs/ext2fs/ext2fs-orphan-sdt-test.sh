@@ -30,6 +30,13 @@ if ! mount -t ext2 "$IMG" "$MNT" 2>/dev/null; then
 	exit 77
 fi
 
+# Verify SDT probes are available
+if ! dtrace -l -P ext2fs >/dev/null 2>&1; then
+	echo "skipping: ext2fs SDT probes not available in kernel" >&2
+	umount "$MNT" 2>/dev/null || true
+	exit 77
+fi
+
 LOGD=/tmp/ext2fs-sdt-$$.log
 WORKER=/tmp/ext2fs-sdt-$$.writer
 cleanup() {
@@ -39,7 +46,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-dtrace -qn '
+$DTRACE -qn '
  ext2fs*:::orphan_add             { @add = count(); }
  ext2fs*:::orphan_unlink          { @unlink = count(); }
  ext2fs*:::orphan_release         { @rel = count(); }
