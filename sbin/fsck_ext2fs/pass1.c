@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 
 #include <err.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -232,15 +233,29 @@ pass1(void)
 
 		/* The checksum covers whatever the passes may repair. */
 		if ((le32toh(disk.d_fs.e2fs_features_rocompat) &
-		    EXT2F_ROCOMPAT_METADATA_CKSUM) != 0 &&
-		    ext2fs_icsum(&disk, ino) != 0) {
-			pwarn("I=%ju: INODE CHECKSUM WRONG\n", (uintmax_t)ino);
-			if (dofix(&idesc, "FIX INODE CHECKSUM") != 0) {
-				if (ext2fs_iput(&disk, ino, &dp) == 0)
-					fsmodified = 1;
-				else
-					pwarn("INODE %ju WRITE FAILED\n",
-					    (uintmax_t)ino);
+		    EXT2F_ROCOMPAT_METADATA_CKSUM) != 0) {
+			int icsum_rc = ext2fs_icsum(&disk, ino);
+
+			if (icsum_rc == EIO) {
+				/* Real checksum mismatch: offer the fix. */
+				pwarn("I=%ju: INODE CHECKSUM WRONG\n",
+				    (uintmax_t)ino);
+				if (dofix(&idesc, "FIX INODE CHECKSUM") != 0) {
+					if (ext2fs_iput(&disk, ino, &dp) == 0)
+						fsmodified = 1;
+					else
+						pwarn("INODE %ju WRITE FAILED\n",
+						    (uintmax_t)ino);
+				}
+			} else if (icsum_rc == -1) {
+				/*
+				 * I/O error, OOM, or invalid inode: not a
+				 * checksum corruption, so do not rewrite the
+				 * inode as if it were wrong.
+				 */
+				pwarn("I=%ju: INODE CHECKSUM UNVERIFIABLE\n",
+				    (uintmax_t)ino);
+				uncorrected = 1;
 			}
 		}
 		ckinode(&dp, &idesc);
