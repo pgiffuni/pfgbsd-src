@@ -88,6 +88,7 @@ ext2fs_gdread(struct ext2fsd *disk)
 	uint32_t incompat, bsize, bpg, first_dblock, gdsize, descpb, gdbcount;
 	uint64_t bcount;
 	uint32_t gcount, nalloc, i, j, g_idx;
+	uint32_t rocompat;
 	int has64, has_meta_bg;
 	char *buf;
 
@@ -102,6 +103,7 @@ ext2fs_gdread(struct ext2fsd *disk)
 	incompat = le32toh(fs->e2fs_features_incompat);
 	has64 = (incompat & EXT2F_INCOMPAT_64BIT) != 0;
 	has_meta_bg = (incompat & EXT2F_INCOMPAT_META_BG) != 0;
+	rocompat = le32toh(fs->e2fs_features_rocompat);
 
 	bsize = 1024u << le32toh(fs->e2fs_log_bsize);
 	bpg = le32toh(fs->e2fs_bpg);
@@ -145,7 +147,7 @@ ext2fs_gdread(struct ext2fsd *disk)
 		blk = ext2fs_cg_location(disk, (int)i, bsize, bpg, has64,
 		    has_meta_bg);
 		off = (off_t)blk * bsize;
-		if (pread(disk->d_fd, buf, bsize, off) != (ssize_t)bsize) {
+		if (ext2fs_bread(disk, blk, buf, bsize) != (ssize_t)bsize) {
 			free(buf);
 			free(disk->d_gd);
 			disk->d_gd = NULL;
@@ -170,6 +172,37 @@ ext2fs_gdread(struct ext2fsd *disk)
 	free(buf);
 	disk->d_gcount = gcount;
 	disk->d_csum_seed = ext2_csum_seed(fs);
+
+	/*
+	 * Verify the group descriptor checksums when the filesystem uses
+	 * metadata_csum or GDT_CSUM, mirroring ext2fs_gdwrite().  A
+	 * corrupt descriptor table is detected here instead of being
+	 * trusted for later inodes/bitmaps.
+	 */
+	if (rocompat & (EXT2F_ROCOMPAT_METADATA_CKSUM |
+	    EXT2F_ROCOMPAT_GDT_CSUM)) {
+		uint16_t desc_size = le16toh(fs->e3fs_desc_size);
+
+		if (desc_size < gdsize)
+			desc_size = gdsize;
+		for (i = 0; i < gcount; i++) {
+			uint16_t want;
+
+			want = (rocompat & EXT2F_ROCOMPAT_METADATA_CKSUM) ?
+			    ext2_gd_csum_value(disk->d_csum_seed, i,
+			    &disk->d_gd[i], desc_size) :
+			    ext2_gd_csum_legacy(fs->e2fs_uuid, i,
+			    &disk->d_gd[i], desc_size);
+			if (disk->d_gd[i].ext4bgd_csum != want) {
+				free(disk->d_gd);
+				disk->d_gd = NULL;
+				ERROR(disk, "group descriptor checksum "
+				    "mismatch");
+				errno = EINVAL;
+				return (-1);
+			}
+		}
+	}
 
 	/*
 	 * Every group has nonzero metadata block numbers inside the
