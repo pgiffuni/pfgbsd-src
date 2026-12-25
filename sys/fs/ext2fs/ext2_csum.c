@@ -58,6 +58,11 @@ SDT_PROVIDER_DECLARE(ext2fs);
  * arg1: Textual message
  */
 SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2_extattr_blk_csum_verify, csum_trace, "int", "char*");
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2_dir_blk_csum_verify, csum_trace, "int", "char*");
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2_extent_blk_csum_verify, csum_trace, "int", "char*");
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2_gd_i_bitmap_csum_verify, csum_trace, "int", "char*");
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2_b_bitmap_csum_verify, csum_trace, "int", "char*");
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2_dinode_csum_verify, csum_trace, "int", "char*");
 
 #define EXT2_BG_INODE_BITMAP_CSUM_HI_END	\
 	(offsetof(struct ext2_gd, ext4bgd_i_bmap_csum_hi) + \

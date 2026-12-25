@@ -47,6 +47,7 @@ SDT_PROVIDER_DECLARE(ext2fs);
  * arg1: Textual message
  */
 SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2_ei2i, inode_cnv_trace, "int", "char*");
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2_i2ei, inode_cnv_trace, "int", "char*");
 
 #ifdef EXT2FS_PRINT_EXTENTS
 void
