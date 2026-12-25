@@ -97,6 +97,7 @@
 
 #include <ufs/ffs/fs.h>
 #include <ufs/ffs/ffs_extern.h>
+#include <ufs/ffs/ffs_sdt.h>
 #include <ufs/ffs/softdep.h>
 
 typedef ufs2_daddr_t allocfcn_t(struct inode *ip, uint64_t cg,
@@ -178,6 +179,8 @@ ffs_alloc(struct inode *ip,
 	if (cred == NOCRED)
 		panic("ffs_alloc: missing credential");
 #endif /* INVARIANTS */
+	FFS_SDT_PROBE4(alloc, ip->i_number, lbn, (uint32_t)size,
+	    (uint32_t)flags);
 	reclaimed = 0;
 retry:
 #ifdef QUOTA
@@ -236,6 +239,8 @@ nospace:
 	} else {
 		UFS_UNLOCK(ump);
 	}
+	FFS_SDT_PROBE5(alloc__fail, ip->i_number, lbn, (uint32_t)size,
+	    (uint32_t)flags, ENOSPC);
 	return (ENOSPC);
 }
 
@@ -1155,6 +1160,7 @@ retry:
 					(allocfcn_t *)ffs_nodealloccg);
 	if (ino == 0)
 		goto noinodes;
+	FFS_SDT_PROBE2(inode__alloc, ino, (uint32_t)mode);
 	/*
 	 * Get rid of the cached old vnode, force allocation of a new vnode
 	 * for this inode. If this fails, release the allocated ino and
@@ -1957,6 +1963,7 @@ gotit:
 	if (DOINGSOFTDEP(ITOV(ip)))
 		softdep_setup_blkmapdep(bp, UFSTOVFS(ump), blkno, size, 0);
 	UFS_LOCK(ump);
+	FFS_SDT_PROBE3(cg__alloc, cgp->cg_cgx, blkno, (uint32_t)size);
 	return (blkno);
 }
 
@@ -2409,6 +2416,7 @@ ffs_blkfree_cg(struct ufsmount *ump,
 	if (MOUNTEDSOFTDEP(mp) && devvp->v_type == VCHR)
 		softdep_setup_blkfree(UFSTOVFS(ump), bp, bno,
 		    numfrags(fs, size), dephd, false);
+	FFS_SDT_PROBE3(cg__free, cg, bno, (uint32_t)size);
 	bdwrite(bp);
 }
 
@@ -2823,6 +2831,7 @@ ffs_vfree(struct vnode *pvp,
 {
 	struct ufsmount *ump;
 
+	FFS_SDT_PROBE2(free, ino, (uint32_t)mode);
 	if (DOINGSOFTDEP(pvp)) {
 		softdep_freefile(pvp, ino, mode);
 		return (0);
@@ -2911,6 +2920,7 @@ ffs_freefile(struct ufsmount *ump,
 	fs->fs_fmod = 1;
 	ACTIVECLEAR(fs, cg);
 	UFS_UNLOCK(ump);
+	FFS_SDT_PROBE2(inode__free, ino, (uint32_t)mode);
 	if (MOUNTEDSOFTDEP(UFSTOVFS(ump)) && devvp->v_type == VCHR)
 		softdep_setup_inofree(UFSTOVFS(ump), bp, ino, wkhd, false);
 	bdwrite(bp);

@@ -76,6 +76,7 @@
 #include <ufs/ffs/fs.h>
 #include <ufs/ffs/softdep.h>
 #include <ufs/ffs/ffs_extern.h>
+#include <ufs/ffs/ffs_sdt.h>
 #include <ufs/ufs/ufs_extern.h>
 
 #include <vm/vm.h>
@@ -5312,6 +5313,7 @@ softdep_setup_inomapdep(
 	}
 	inodedep->id_bmsafemap = bmsafemap;
 	inodedep->id_state &= ~DEPCOMPLETE;
+	FFS_SDT_PROBE2(dep__inomap, newinum, UFS_DDTYPE_INODEMAP);
 	FREE_LOCK(ITOUMP(ip));
 }
 
@@ -5393,6 +5395,7 @@ softdep_setup_blkmapdep(
 	}
 	newblk->nb_bmsafemap = bmsafemap;
 	newblk->nb_jnewblk = jnewblk;
+	FFS_SDT_PROBE2(dep__blkmap, newblkno, UFS_DDTYPE_BLKMAP);
 	FREE_LOCK(ump);
 }
 
@@ -11025,6 +11028,7 @@ softdep_setup_inofree(struct mount *mp,
 		jwork_move(&bp->b_dep, wkhd);
 	}
 	FREE_LOCK(ump);
+	FFS_SDT_PROBE2(dep__inofree, ino, UFS_DDTYPE_INOFREE);
 }
 
 /*
@@ -11145,6 +11149,7 @@ softdep_setup_blkfree(
 	}
 #endif
 	FREE_LOCK(ump);
+	FFS_SDT_PROBE2(dep__blkfree, blkno, UFS_DDTYPE_BLKFREE);
 }
 
 /*

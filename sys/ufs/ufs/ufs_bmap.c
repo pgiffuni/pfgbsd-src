@@ -57,6 +57,7 @@
 #include <ufs/ufs/inode.h>
 #include <ufs/ufs/ufsmount.h>
 #include <ufs/ufs/ufs_extern.h>
+#include <ufs/ffs/ffs_sdt.h>
 
 static ufs_lbn_t lbn_count(struct ufsmount *, int);
 static int readindir(struct vnode *, ufs_lbn_t, ufs2_daddr_t, bool,
@@ -455,6 +456,7 @@ ufs_bmaparray(struct vnode *vp,
 		else
 			*bnp = -1;
 	}
+	FFS_SDT_PROBE3(bmap, ip->i_number, (int64_t)bn, (int64_t)*bnp);
 	return (0);
 }
 

@@ -1,0 +1,131 @@
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 2026 The FreeBSD Foundation
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer
+ *    in this position and unchanged.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#ifndef _FFS_SDT_H_
+#define	_FFS_SDT_H_
+
+#include <sys/types.h>
+#include <sys/sdt.h>
+
+/*
+ * UFS SDT provider declarations and probe call-site helpers.
+ *
+ * The provider is defined once in ffs_sdt.c.  Hyphens in probe names are
+ * written as double underscores, e.g. the alloc-fail probe is named
+ * "alloc__fail".  Probe argument types are declared in the SDT_PROBE_DEFINE*
+ * macros in ffs_sdt.c; the declarations here use the four-argument form.
+ */
+
+#define	FFS_SDT_PROBE1(probe, arg0)					\
+	SDT_PROBE1(ufs, , , probe, arg0)
+#define	FFS_SDT_PROBE2(probe, arg0, arg1)				\
+	SDT_PROBE2(ufs, , , probe, arg0, arg1)
+#define	FFS_SDT_PROBE3(probe, arg0, arg1, arg2)			\
+	SDT_PROBE3(ufs, , , probe, arg0, arg1, arg2)
+#define	FFS_SDT_PROBE4(probe, arg0, arg1, arg2, arg3)		\
+	SDT_PROBE4(ufs, , , probe, arg0, arg1, arg2, arg3)
+#define	FFS_SDT_PROBE5(probe, arg0, arg1, arg2, arg3, arg4)	\
+	SDT_PROBE5(ufs, , , probe, arg0, arg1, arg2, arg3, arg4)
+
+/* Declare the UFS provider */
+SDT_PROVIDER_DECLARE(ufs);
+
+/*
+ * Allocation
+ *
+ * ffs_alloc(): allocate block(s) for logical block lbn.
+ *   alloc (ino_t ino, uint64_t lbn, uint32_t size, uint32_t flags)
+ *   alloc-fail (ino_t ino, uint64_t lbn, uint32_t size, uint32_t flags,
+ *               int error)
+ */
+SDT_PROBE_DECLARE(ufs, , ffs_alloc, alloc);
+SDT_PROBE_DECLARE(ufs, , ffs_alloc, alloc__fail);
+
+/*
+ * ffs_freefile(): free an inode and its blocks.
+ *   free (ino_t ino, uint32_t mode)
+ *   inode-free (ino_t ino, uint32_t mode)
+ */
+SDT_PROBE_DECLARE(ufs, , ffs_freefile, free);
+SDT_PROBE_DECLARE(ufs, , ffs_freefile, inode__free);
+
+/*
+ * ffs_valloc(): allocate a new inode.
+ *   inode-alloc (ino_t ino, uint32_t mode)
+ */
+SDT_PROBE_DECLARE(ufs, , ffs_valloc, inode__alloc);
+
+/*
+ * Block allocation within a cylinder group.
+ *   cg-alloc (uint64_t cg, uint64_t blkno, uint32_t size)
+ *   cg-free  (uint64_t cg, uint64_t blkno, uint32_t size)
+ */
+SDT_PROBE_DECLARE(ufs, , ffs_alloccgblk, cg__alloc);
+SDT_PROBE_DECLARE(ufs, , ffs_blkfree_cg, cg__free);
+
+/*
+ * Block mapping
+ *   bmap (ino_t ino, int64_t lbn, int64_t pbn)
+ *   indir-update (ino_t ino, int64_t lbn, int64_t metalbn, int level)
+ */
+SDT_PROBE_DECLARE(ufs, , ufs_bmaparray, bmap);
+SDT_PROBE_DECLARE(ufs, , ffs_balloc_ufs2, indir__update);
+
+/*
+ * Metadata
+ *   inode-update (ino_t ino, int waitfor)
+ */
+SDT_PROBE_DECLARE(ufs, , ffs_update, inode__update);
+
+/*
+ * Soft updates (separate stage)
+ *
+ * Dependency creation in softdep_setup_inomapdep()/softdep_setup_blkmapdep()
+ * and the deferred free in softdep_setup_inofree()/softdep_setup_blkfree().
+ *   dep-inomap (ino_t ino, uint32_t type)
+ *   dep-blkmap (uint64_t blkno, uint32_t type)
+ *   dep-inofree (ino_t ino, uint32_t type)
+ *   dep-blkfree (uint64_t blkno, uint32_t type)
+ * type is UFS_DDTYPE_INODEMAP (1), UFS_DDTYPE_BLKMAP (2),
+ * UFS_DDTYPE_INOFREE (3) or UFS_DDTYPE_BLKFREE (4).  These are creation
+ * events; dependency completion, cancellation and metadata flush are not
+ * instrumented in this stage (see audit/ufs-sdt-source-audit.md).
+ */
+#define	UFS_DDTYPE_INODEMAP	1
+#define	UFS_DDTYPE_BLKMAP	2
+#define	UFS_DDTYPE_INOFREE	3
+#define	UFS_DDTYPE_BLKFREE	4
+
+SDT_PROBE_DECLARE(ufs, , softdep_setup_inomapdep, dep__inomap);
+SDT_PROBE_DECLARE(ufs, , softdep_setup_blkmapdep, dep__blkmap);
+SDT_PROBE_DECLARE(ufs, , softdep_setup_inofree, dep__inofree);
+SDT_PROBE_DECLARE(ufs, , softdep_setup_blkfree, dep__blkfree);
+
+#endif /* _FFS_SDT_H_ */

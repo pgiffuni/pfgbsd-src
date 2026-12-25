@@ -64,6 +64,7 @@
 
 #include <ufs/ffs/fs.h>
 #include <ufs/ffs/ffs_extern.h>
+#include <ufs/ffs/ffs_sdt.h>
 
 static int ffs_indirtrunc(struct inode *, ufs2_daddr_t, ufs2_daddr_t,
 	    ufs2_daddr_t, int, ufs2_daddr_t *);
@@ -104,6 +105,7 @@ ffs_update(struct vnode *vp, int waitfor)
 	ip = VTOI(vp);
 	if ((ip->i_flag & IN_MODIFIED) == 0 && waitfor == 0)
 		return (0);
+	FFS_SDT_PROBE2(inode__update, ip->i_number, waitfor);
 	ip->i_flag &= ~(IN_LAZYACCESS | IN_LAZYMOD | IN_MODIFIED);
 	/*
 	 * The IN_SIZEMOD and IN_IBLKDATA flags indicate changes to the

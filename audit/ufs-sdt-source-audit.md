@@ -1,0 +1,191 @@
+# UFS SDT provider: source audit and probe catalogue
+
+Target tree: this checkout (`pfgbsd-src`, branch `ufs-dtrace`), based on the
+FreeBSD `main` commit `5ef002b0a2e`. The `ufs-dtrace` branch currently has no
+commits of its own (it equals `main`), so all interfaces below were audited
+against this exact tree rather than against a different branch.
+
+Provider: `ufs` (SDT). Defined once in `sys/ufs/ffs/ffs_sdt.c` with
+`SDT_PROVIDER_DEFINE(ufs);`, declared in `sys/ufs/ffs/ffs_sdt.h`.
+The module-name field is left empty in every probe so the framework
+associates probes with the linker module of their definition
+(`sys/ufs/ffs/ffs_sdt.c`, under `optional ffs` in `sys/conf/files`).
+
+## 1. Important UFS/FFS event paths
+
+Files and the roles they play (verified in this tree):
+
+- `sys/ufs/ffs/ffs_alloc.c`
+  - `ffs_alloc()` — block allocation entry point (lines ~150). Returns 0 on
+    success, `ENOSPC`/`ENXIO` on failure. This is the single place where a
+    logical block is granted physical blocks. Best point for `alloc` /
+    `alloc-fail`.
+  - `ffs_realloccg()` — fragment/block reallocation (extends in place or
+    allocates a new block and frees the old one). Not a separate probe in
+    this stage; its allocations surface through `ffs_alloc`.
+  - `ffs_nodealloccg()` — inode allocation inside a cylinder group.
+  - `ffs_valloc()` — public inode allocation wrapper (line ~1111); selects
+    the inode via `ffs_hashalloc(..., ffs_nodealloccg)` and returns a vnode.
+    Best point for `inode-alloc` (the inode number is known right after
+    `ffs_hashalloc` succeeds).
+  - `ffs_alloccgblk()` — allocates one full `fs_bsize` block in a cylinder
+    group (line ~1889). Best point for `cg-alloc` (knows the cylinder group
+    and the physical block).
+  - `ffs_blkfree_cg()` — releases a block/fragment in a cylinder group
+    (line ~2279). Best point for `cg-free`.
+  - `ffs_vfree()` / `ffs_freefile()` — inode free entry points
+    (line ~2825 / ~2844). `ffs_freefile` clears the inode-in-use bit and
+    updates cylinder-group counts; best point for `inode-free`.
+    `ffs_vfree` is the public "free this inode" wrapper; best point for
+    `free`.
+
+- `sys/ufs/ffs/ffs_balloc.c`
+  - `ffs_balloc_ufs1()` / `ffs_balloc_ufs2()` — allocate blocks for a
+    logical range, creating indirect blocks as needed. The first indirect
+    block is allocated in the `if (nb == 0)` block and stored into
+    `di_ib[...]`; that is the clean point for `indir-update` (in the UFS2
+    variant; UFS1 mirrors it).
+
+- `sys/ufs/ufs/ufs_bmap.c`
+  - `ufs_bmap()` / `ufs_bmaparray()` — logical-to-physical conversion for
+    a single block. `ufs_bmaparray()` is the common code path for both
+    `ufs_bmap` and `ufs_strategy`. Best point for `bmap` (at the final
+    `*bnp` assignment, where the physical block is known).
+
+- `sys/ufs/ffs/ffs_inode.c`
+  - `ffs_update()` — write the inode to disk (line ~94). Fires when the
+    inode is actually written. Best point for `inode-update`.
+
+- `sys/ufs/ffs/ffs_softdep.c`
+  - `softdep_setup_inomapdep()` (line ~5253), `softdep_setup_blkmapdep()`
+    (line ~5323), `softdep_setup_inofree()` (line ~10989),
+    `softdep_setup_blkfree()` (line ~11037) — create soft-update
+    dependencies for inode map, block map, deferred inode free, and deferred
+    block free respectively. These are the dependency-creation points.
+  - Real implementations live inside the `SOFTUPDATES`-enabled build; the
+    same-named stub `panic()` versions earlier in the file are compiled out
+    in that configuration.
+
+## 2. Best semantic instrumentation points (summary)
+
+| Event | Function | Why this point |
+|-------|----------|----------------|
+| `alloc` | `ffs_alloc` entry | One allocation attempt per logical block; owns `size`/`flags`. |
+| `alloc-fail` | `ffs_alloc` `nospace:` path | Fires only when the retry/cleanup path is exhausted with `ENOSPC`. |
+| `inode-alloc` | `ffs_valloc` after `ffs_hashalloc` | Inode number known, vnode not yet fully built; mode known. |
+| `inode-free` | `ffs_freefile` after bitmap clear | Inode actually returned to the free map. |
+| `free` | `ffs_vfree` entry | Public free request, before the softdep/non-softdep split. |
+| `cg-alloc` | `ffs_alloccgblk` return | Cylinder group and physical block known for a full block. |
+| `cg-free` | `ffs_blkfree_cg` before `bdwrite` | Block released in its cylinder group. |
+| `bmap` | `ufs_bmaparray` final `*bnp` | Exact logical→physical mapping for one block. |
+| `indir-update` | `ffs_balloc_ufs2` indirect alloc | New indirect block installed in `di_ib`. |
+| `inode-update` | `ffs_update` after IN_MODIFIED check | Inode is about to be written; `waitfor` gives sync/async. |
+| `dep-inomap`/`dep-blkmap` | `softdep_setup_*mapdep` | Soft dependency created for a new inode/block. |
+| `dep-inofree`/`dep-blkfree` | `softdep_setup_inofree`/`blkfree` | Deferred free dependency recorded. |
+
+Attempt vs. completion: `alloc` and `alloc-fail` are split so consumers can
+distinguish attempts from final failure; the other allocation/free probes
+fire at the point the on-disk bitmap/inode state has been changed in-core
+(before the eventual writeback), i.e. the logical event, not the physical
+I/O completion.
+
+## 3. Existing generic coverage (not duplicated)
+
+- `sys/kern/vfs_lookup.c`: `vfs` provider, `namei:lookup:entry/return`.
+  Covers name lookup, not allocation. No overlap here.
+- `sys/kern/subr_devstat.c`: `io` provider, `io:start/done` with
+  `struct bio *` and `struct devstat *`. This is generic BIO start/completion.
+  The UFS provider deliberately does **not** re-emit BIO start/done; `bmap`
+  reports the logical→physical mapping decision, which is a different
+  (and UFS-specific) fact than "a bio was submitted".
+- Generic `vfs` vnode operations (`vfs_*`, fbt) cover open/read/write/close
+  at the VOP boundary. The UFS probes sit *below* the VOP boundary, on the
+  allocation/mapping/metadata-update internals, so they are not duplicative
+  of generic vnode-op probes.
+
+## 4. Proposed probe names and argument contracts
+
+All probes use the `ufs:<module>:<func>:<name>` form with an empty module.
+Hyphens in names are `double underscore` in the C identifier (`alloc-fail` ->
+`alloc__fail`). Types are declared in `ffs_sdt.c`.
+
+| Probe | Args (type) | Meaning |
+|-------|-------------|---------|
+| `alloc` | `ino_t ino, uint64_t lbn, uint32_t size, uint32_t flags` | Allocation attempt for logical block `lbn`, `size` bytes, `flags` = `ffs_alloc` flags. |
+| `alloc-fail` | `ino_t ino, uint64_t lbn, uint32_t size, uint32_t flags, int error` | Allocation failed; `error` is `ENOSPC` in the current path. |
+| `inode-alloc` | `ino_t ino, uint32_t mode` | New inode `ino` allocated with `mode`. |
+| `inode-free` | `ino_t ino, uint32_t mode` | Inode `ino` freed, `mode` its former type/mode. |
+| `free` | `ino_t ino, uint32_t mode` | Public inode-free request for `ino`. |
+| `cg-alloc` | `uint64_t cg, uint64_t blkno, uint32_t size` | Full block `blkno` allocated in cylinder group `cg`. |
+| `cg-free` | `uint64_t cg, uint64_t blkno, uint32_t size` | Block `blkno` released in cylinder group `cg`. |
+| `bmap` | `ino_t ino, int64_t lbn, int64_t pbn` | Logical `lbn` maps to physical `pbn` (`-1` = not allocated). |
+| `indir-update` | `ino_t ino, int64_t lbn, int64_t metalbn, int level` | Indirect block `metalbn` installed for `lbn`; `level` = indirection level. |
+| `inode-update` | `ino_t ino, int waitfor` | Inode `ino` written; `waitfor` != 0 for synchronous. |
+| `dep-inomap` | `ino_t ino, uint32_t type` | Soft dependency created for inode `ino`; `type` = `UFS_DDTYPE_INODEMAP`. |
+| `dep-blkmap` | `uint64_t blkno, uint32_t type` | Soft dependency created for block `blkno`; `type` = `UFS_DDTYPE_BLKMAP`. |
+| `dep-inofree` | `ino_t ino, uint32_t type` | Deferred inode free recorded; `type` = `UFS_DDTYPE_INOFREE`. |
+| `dep-blkfree` | `uint64_t blkno, uint32_t type` | Deferred block free recorded; `type` = `UFS_DDTYPE_BLKFREE`. |
+
+## 5. Lifetime, locking, module-boundary concerns
+
+- **No stack-local pointers.** All arguments are scalars (numbers), so no
+  pointer lifetime issues. Objects are referenced by inode/block number,
+  not by pointer.
+- **No dereference/lock/allocation at the probe site.** Probes are placed
+  after the relevant state is already established, without taking extra
+  locks or allocating. `cg-alloc`/`cg-free` read `cgp->cg_cgx`/block numbers
+  already in hand; the UFS lock is held as per the surrounding code.
+- **Module boundary.** `ffs_sdt.c` is in the same FFS linker module as every
+  call site (`optional ffs` in `sys/conf/files`). Probes are defined exactly
+  once and declared in `ffs_sdt.h`; no probe spans an unloadable boundary.
+  When FFS is built into the kernel vs. as a module, the provider moves with
+  it because the definition and call sites share the module.
+- **Build with and without `KDTRACE_HOOKS`.** With `KDTRACE_HOOKS` off,
+  `sys/sys/sdt.h` expands every `SDT_PROVIDER_DEFINE/DECLARE` and
+  `SDT_PROBE*` to nothing, and `__sdt_used` marks the (absent) provider
+  unused. Call sites become no-ops; no behaviour change.
+- **Softdep safety.** Dependency-creation probes fire in `softdep_setup_*`
+  after the dependency is linked into its `bmsafemap`/worklist, with the UFS
+  lock held and the inode/block number known. They report creation only.
+  Completion, cancellation and metadata-flush transitions were **not**
+  instrumented: they occur in journal/worklist completion paths where the
+  referenced objects may already be gone or the state is being mutated, so
+  exposing them at a single point risks reporting invalid object state.
+  This is deliberate per the task's "omit if not safe" rule.
+
+## 6. Deferred / omitted softdep events
+
+- Dependency completion (`DEPCOMPLETE`), cancellation (`GOINGAWAY`/cancel),
+  and metadata flush/`softdep_fsync`/`softdep_setup_sbupdate` are deferred.
+  Reasons: they are either asynchronous completion callbacks (object may be
+  freed before the consumer observes them) or superblock-dependency lifecycle
+  tied to write ordering; instrumenting them without changing state machines
+  risked reporting transitions that are not observable at a stable point.
+- If a later stage needs them, the safe pattern is to emit at the explicit
+  state-set site (e.g. where `DEPCOMPLETE` is first set) with only scalar
+  ids already present in the worklist, and to validate object validity with
+  the invariants already present in those functions.
+
+## 7. Build / verification status
+
+The new files were syntax-checked with the real `sys/sys/sdt.h` macro set
+(4-argument `SDT_PROBE_DECLARE`, N-argument `SDT_PROBE_DEFINE*` with type
+strings, empty module) using a stub kernel environment; both `ffs_sdt.h`
+and `ffs_sdt.c` compile cleanly. A full FreeBSD kernel/FFS module build,
+the `KDTRACE_HOOKS`-disabled build, and runtime `dtrace -l/-lv` were not
+possible in this Linux workspace (no FreeBSD toolchain or kernel headers).
+On a FreeBSD host, verify with:
+
+```
+# kernel + module build with DTrace hooks
+make build
+# build with hooks disabled (e.g. -DKDTRACE_HOOKS off via the usual options)
+# then, on a booted DTrace-enabled system:
+kldload dtraceall
+dtrace -l  -P ufs
+dtrace -lv -P ufs
+```
+
+and run the example scripts in `audit/ufs-sdt-examples.md` under file
+create/delete/write/extend/truncate, indirect-block growth, and soft-update
+mounts.
