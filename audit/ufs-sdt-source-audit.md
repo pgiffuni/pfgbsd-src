@@ -1,15 +1,19 @@
 # UFS SDT provider: source audit and probe catalogue
 
-Target tree: this checkout (`pfgbsd-src`, branch `ufs-dtrace`), based on the
-FreeBSD `main` commit `5ef002b0a2e`. The `ufs-dtrace` branch currently has no
-commits of its own (it equals `main`), so all interfaces below were audited
-against this exact tree rather than against a different branch.
+Target tree: this checkout (`pfgbsd-src`), based on the FreeBSD `main`
+commit `5ef002b0a2e`. The `ufs-dtrace` branch contains two provider commits on
+top of that base: `744d7742100` (initial provider) and
+`4f1e4eed9e7` (fixes the call-site helper argument order and moves the `free`
+probe to `ffs_vfree`). All interfaces below were audited against the current
+branch HEAD (`4f1e4eed9e7`).
 
 Provider: `ufs` (SDT). Defined once in `sys/ufs/ffs/ffs_sdt.c` with
-`SDT_PROVIDER_DEFINE(ufs);`, declared in `sys/ufs/ffs/ffs_sdt.h`.
-The module-name field is left empty in every probe so the framework
-associates probes with the linker module of their definition
-(`sys/ufs/ffs/ffs_sdt.c`, under `optional ffs` in `sys/conf/files`).
+`SDT_PROBE_DEFINE`/`SDT_PROVIDER_DEFINE(ufs);`, declared in
+`sys/ufs/ffs/ffs_sdt.h`. The module-name field is left empty in every probe,
+so the DTrace identity is `ufs::<func>:<name>` (empty module, i.e. `ufs::`
+with two colons). Probes are associated with the linker module of their
+definition (`sys/ufs/ffs/ffs_sdt.c`, under `optional ffs` in
+`sys/conf/files`).
 
 ## 1. Important UFS/FFS event paths
 
@@ -105,8 +109,10 @@ I/O completion.
 
 ## 4. Proposed probe names and argument contracts
 
-All probes use the `ufs:<module>:<func>:<name>` form with an empty module.
-Hyphens in names are `double underscore` in the C identifier (`alloc-fail` ->
+All probes use the `ufs:<module>:<func>:<name>` form with an **empty
+module**, i.e. the DTrace identity is `ufs::<func>:<name>` (provider, empty
+module, function, probe — note the double colon after `ufs`). Hyphens in
+names are `double underscore` in the C identifier (`alloc-fail` ->
 `alloc__fail`). The call-site helper `FFS_SDT_PROBE<N>(func, name, ...)` takes
 the defining C function and the probe name and passes them into the `func` and
 `name` slots of `SDT_PROBE*`; this keeps the emitted symbol
