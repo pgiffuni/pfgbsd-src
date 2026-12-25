@@ -19,11 +19,20 @@ definition (`sys/ufs/ffs/ffs_sdt.c`, under `optional ffs` in
 
 Files and the roles they play (verified in this tree):
 
-- `sys/ufs/ffs/ffs_alloc.c`
-  - `ffs_alloc()` — block allocation entry point (lines ~150). Returns 0 on
-    success, `ENOSPC`/`ENXIO` on failure. This is the single place where a
-    logical block is granted physical blocks. Best point for `alloc` /
-    `alloc-fail`.
+- `ffs_alloc.c`
+  - `ffs_alloc()` — block allocation entry point (lines ~151). Returns 0 on
+    success, `ENOSPC`/`ENXIO` on terminal failure. Has an internal retry
+    (`retry:`/`goto retry` on reclaimable space) that is **not** a failure.
+    Best point for `alloc` (attempt), `alloc-success` (after `bno > 0`, with
+    the physical block), and `alloc-fail` (terminal ENOSPC/ENXIO).
+  - `ffs_realloccg()` — fragment/block reallocation (extend in place via
+    `ffs_fragextend`, or move via `ffs_hashalloc`/`ffs_alloccg`). Terminal
+    failures (`ENOSPC`/`ENXIO`) are reported by the separate `realloccg-fail`
+    probe; subordinate `bread()`/`chkdq()` errors and the internal retry are
+    not reported as allocation failures. Its low-level block grant surfaces via
+    `cg-alloc`.
+  - `ffs_fragextend()` — in-place fragment extension (a reallocation sub-path;
+    covered by `realloccg`, not separately probed).
   - `ffs_realloccg()` — fragment/block reallocation (extends in place or
     allocates a new block and frees the old one). Not a separate probe in
     this stage; its allocations surface through `ffs_alloc`.
@@ -119,22 +128,26 @@ the defining C function and the probe name and passes them into the `func` and
 (`sdt_ufs__<func>_<name>`) identical to the `SDT_PROBE_DEFINE*` in
 `ffs_sdt.c`. Probe argument types are declared only in `ffs_sdt.c`.
 
-| Probe | Args (type) | Meaning |
-|-------|-------------|---------|
-| `alloc` | `ino_t ino, uint64_t lbn, uint32_t size, uint32_t flags` | Allocation attempt for logical block `lbn`, `size` bytes, `flags` = `ffs_alloc` flags. |
-| `alloc-fail` | `ino_t ino, uint64_t lbn, uint32_t size, uint32_t flags, int error` | Allocation failed; `error` is `ENOSPC` in the current path. |
-| `inode-alloc` | `ino_t ino, uint32_t mode` | New inode `ino` allocated with `mode`. |
-| `inode-free` | `ino_t ino, uint32_t mode` | Inode `ino` freed, `mode` its former type/mode. |
-| `free` | `ino_t ino, uint32_t mode` | Public inode-free request for `ino`. |
-| `cg-alloc` | `uint64_t cg, uint64_t blkno, uint32_t size` | Full block `blkno` allocated in cylinder group `cg`. |
-| `cg-free` | `uint64_t cg, uint64_t blkno, uint32_t size` | Block `blkno` released in cylinder group `cg`. |
-| `bmap` | `ino_t ino, int64_t lbn, int64_t pbn` | Logical `lbn` maps to physical `pbn` (`-1` = not allocated). |
-| `indir-update` | `ino_t ino, int64_t lbn, int64_t metalbn, int level` | Indirect block `metalbn` installed for `lbn`; `level` = indirection level. |
-| `inode-update` | `ino_t ino, int waitfor` | Inode `ino` written; `waitfor` != 0 for synchronous. |
-| `dep-inomap` | `ino_t ino, uint32_t type` | Soft dependency created for inode `ino`; `type` = `UFS_DDTYPE_INODEMAP`. |
-| `dep-blkmap` | `uint64_t blkno, uint32_t type` | Soft dependency created for block `blkno`; `type` = `UFS_DDTYPE_BLKMAP`. |
-| `dep-inofree` | `ino_t ino, uint32_t type` | Deferred inode free recorded; `type` = `UFS_DDTYPE_INOFREE`. |
-| `dep-blkfree` | `uint64_t blkno, uint32_t type` | Deferred block free recorded; `type` = `UFS_DDTYPE_BLKFREE`. |
+| Probe | Func | Args (type) | Meaning |
+|-------|------|-------------|---------|
+| `alloc` | `ffs_alloc` | `ino_t ino, uint64_t lbn, uint32_t size, uint32_t flags` | Compatibility ATTEMPT event at `ffs_alloc` entry (not a successful allocation). |
+| `alloc-success` | `ffs_alloc` | `ino_t ino, uint64_t lbn, uint64_t pblk, uint32_t size, uint32_t flags` | Emitted only after the allocation succeeded; `pblk` is the physical block. |
+| `alloc-fail` | `ffs_alloc` | `ino_t ino, uint64_t lbn, uint32_t size, uint32_t flags, int error` | Terminal `ffs_alloc` failure (`ENOSPC` or `ENXIO`); not emitted for intermediate quota/retry conditions. |
+| `realloccg-fail` | `ffs_realloccg` | `ino_t ino, uint64_t lbprev, uint32_t osize, uint32_t nsize, int error` | Terminal `ffs_realloccg` failure (`ENOSPC`/`ENXIO`); propagated bread()/chkdq() errors are excluded. |
+| `inode-alloc` | `ffs_valloc` | `ino_t ino, uint32_t mode` | Inode number granted (before vnode materialization). |
+| `inode-alloc-fail` | `ffs_valloc` | `uint32_t mode, int error` | Terminal `ffs_valloc` failure (`ENOSPC`/`ENXIO`). |
+| `inode-free` | `ffs_freefile` | `ino_t ino, uint32_t mode` | Inode's in-core free-map bit cleared (logical free), before deferred softdep free/writeback. |
+| `free` | `ffs_vfree` | `ino_t ino, uint32_t mode` | Public free request entering `ffs_vfree` (before the softdep/non-softdep split). |
+| `cg-alloc` | `ffs_alloccgblk` | `uint64_t cg, uint64_t blkno, uint32_t size` | Full block cleared in cylinder group `cg` (in-core). |
+| `cg-free` | `ffs_blkfree_cg` | `uint64_t cg, uint64_t blkno, uint32_t size` | Block/fragment set free in cylinder group `cg` (in-core), before deferred softdep free/`bdwrite`. |
+| `bmap` | `ufs_bmaparray` | `ino_t ino, int64_t lbn, int64_t pbn` | Mapping lookup resolved (`pbn == -1` = not allocated); reads included; not an allocation. |
+| `indir-update` | `ffs_balloc_ufs2` | `ino_t ino, int64_t lbn, int64_t metalbn, int level` | Single-level indirect block `metalbn` installed for `lbn` (UFS2 path); not all indirect activity. |
+| `inode-update` | `ffs_update` | `ino_t ino, int waitfor` | Entry into `ffs_update` (dirty inode); `waitfor` != 0 requests synchronous. Not I/O completion. |
+| `dep-inomap` | `softdep_setup_inomapdep` | `ino_t ino, uint32_t type` | Soft dependency created for inode `ino`; `type` = `UFS_DDTYPE_INODEMAP`. |
+| `dep-blkmap` | `softdep_setup_blkmapdep` | `uint64_t blkno, uint32_t type` | Soft dependency created for block `blkno`; `type` = `UFS_DDTYPE_BLKMAP`. |
+| `dep-inofree` | `softdep_setup_inofree` | `ino_t ino, uint32_t type` | Deferred inode free recorded; `type` = `UFS_DDTYPE_INOFREE`. |
+| `dep-blkfree` | `softdep_setup_blkfree` | `uint64_t blkno, uint32_t type` | Deferred block free recorded; `type` = `UFS_DDTYPE_BLKFREE`. |
+| `dep-complete` | `handle_written_bmsafemap` | `uint64_t cg, uint32_t flags` | Cylinder-group map buffer written successfully (`WRITESUCCEEDED`); the bmsafemap's dependencies have their map update complete. Map-write completion, not every dependency / not durable-storage proof. |
 
 See [Event semantics](#5-event-semantics-independent-of-probe-ids) for what
 each event guarantees (request vs. success vs. failure vs. persistence),
@@ -203,34 +216,65 @@ Persistence notes:
   exposing them at a single point risks reporting invalid object state.
   This is deliberate per the task's "omit if not safe" rule.
 
-## 7. Deferred / omitted softdep events
+## 7. Soft Updates lifecycle: implemented and deferred
 
-- Dependency completion (`DEPCOMPLETE`), cancellation (`GOINGAWAY`/cancel),
-  and metadata flush/`softdep_fsync`/`softdep_setup_sbupdate` are deferred.
-  Reasons: they are either asynchronous completion callbacks (object may be
-  freed before the consumer observes them) or superblock-dependency lifecycle
-  tied to write ordering; instrumenting them without changing state machines
-  risked reporting transitions that are not observable at a stable point.
-- If a later stage needs them, the safe pattern is to emit at the explicit
-  state-set site (e.g. where `DEPCOMPLETE` is first set) with only scalar
-  ids already present in the worklist, and to validate object validity with
-  the invariants already present in those functions.
+Implemented in this stage:
 
-## 8. Build / verification status
+- `dep-inomap` / `dep-blkmap` / `dep-inofree` / `dep-blkfree` — dependency
+  **creation** (unchanged; from the `softdep_setup_*` entry points).
+- `dep-complete` — added at `handle_written_bmsafemap()`, emitted only when
+  the cylinder-group map buffer write completes successfully (`WRITESUCCEEDED`
+  in `flags`). It reports that the map write for cylinder group `bmsafemap->sm_cg`
+  completed and that the inodedeps tracked by that bmsafemap had their
+  `DEPCOMPLETE` transition applied. It is a map-write completion, not
+  completion of every individual dependency and not proof of durable storage
+  for all metadata. It is emitted after the inodedep list is processed, with
+  the UFS lock held, and arguments are the cylinder group (already in the
+  bmsafemap) and the work flags — no pointers, no new locking or allocation.
 
-The new files were syntax-checked with the real `sys/sys/sdt.h` macro set
-(4-argument `SDT_PROBE_DECLARE`, N-argument `SDT_PROBE_DEFINE*` with type
-strings, empty module) using a stub kernel environment; both `ffs_sdt.h`
-and `ffs_sdt.c` compile cleanly. A full FreeBSD kernel/FFS module build,
-the `KDTRACE_HOOKS`-disabled build, and runtime `dtrace -l/-lv` were not
-possible in this Linux workspace (no FreeBSD toolchain or kernel headers).
-On a FreeBSD host, verify with:
+Deferred (deliberately, with reasons):
+
+- **Individual dependency completion** (e.g. an `inodedep` reaching
+  `DEPCOMPLETE` outside the bmsafemap write path) and **cancellation**
+  (`cancel_indirdep` setting `GOINGAWAY`): these sit in recovery/truncation
+  and journal worklist paths whose object lifetime and lock state are
+  context-dependent, and the caller context (e.g. truncation) is specific.
+  Instrumenting them risks reporting invalid object state or duplicates.
+- **Metadata flush / `softdep_fsync` / `softdep_setup_sbupdate`**: tied to
+  write ordering and superblock-dependency lifecycle; the observable
+  "completed" point is the buffer completion, already covered by the generic
+  `io` provider, so a UFS probe would duplicate it.
+
+If a later stage needs individual completion/cancellation, the safe pattern is
+to emit at the explicit state-set site with only scalar ids already present in
+the worklist, after re-validating object lifetime with the invariants already
+in those functions, and to confirm the transition is not re-entrant.
+
+## 8. Static verification performed (this workspace)
+
+The Linux workspace has no FreeBSD toolchain or kernel headers, so a native
+kernel build and DTrace runtime testing were not possible. The following
+source-level checks were performed:
+
+- **Triple consistency** (declarations in `ffs_sdt.h`, definitions in
+  `ffs_sdt.c`, and `FFS_SDT_PROBE*` call sites): all 18 probes have matching
+  `(function, probe name)` pairs and matching argument counts/types.
+- **Compile check** of `ffs_sdt.c` (all `SDT_PROBE_DEFINE*`) and representative
+  call sites, using the real `sys/sys/sdt.h` macro semantics (4-arg
+  `SDT_PROBE_DECLARE`, N-arg `SDT_PROBE_DEFINE*` with type strings, empty
+  module) under a stub kernel environment. Both compile cleanly.
+- **No behavior change**: probes are added at existing points with scalar
+  arguments; no locks, allocations, dereferences, or control-flow changes were
+  introduced.
+
+A full FreeBSD kernel/FFS module build (with `KDTRACE_HOOKS`), the
+`KDTRACE_HOOKS`-disabled build, and runtime `dtrace -l/-lv` remain to be run by
+the maintainer on FreeBSD. On a FreeBSD host, verify with:
 
 ```
-# kernel + module build with DTrace hooks
+# kernel + module build with DTrace hooks (Clang; GCC is not the target)
 make build
-# build with hooks disabled (e.g. -DKDTRACE_HOOKS off via the usual options)
-# then, on a booted DTrace-enabled system:
+# build with hooks disabled via the usual options, then:
 kldload dtraceall
 dtrace -l  -P ufs
 dtrace -lv -P ufs
@@ -239,3 +283,42 @@ dtrace -lv -P ufs
 and run the example scripts in `audit/ufs-sdt-examples.md` under file
 create/delete/write/extend/truncate, indirect-block growth, and soft-update
 mounts.
+
+## 9. Filesystem identity: recommendation (deferred)
+
+The probes identify resources by inode number, block number, and cylinder group
+but not by filesystem instance, which is ambiguous with multiple UFS filesystems
+active. Investigation:
+
+- A stable, consumer-friendly, scalar identity is the underlying **device number**
+  (`dev_t`), obtainable cheaply as `ump->um_devvp->v_rdev` (or the relevant
+  `devvp->v_rdev`). It is not a kernel pointer and requires no string formatting.
+- `struct fs` in this tree has no `fs_fsid` field (unlike ext2), and
+  `mnt_stat.f_fsid` is a `fsid_t` struct (not a scalar), so a device number is
+  the most economical stable scalar.
+
+Recommendation (deferred, not applied broadly): add a leading `dev_t`/numeric
+device argument to probes, consistently, in a future change. Because that would
+change the positional signature of existing probes (breaking existing D scripts),
+the preferred approach is either (a) a dedicated, additive "with-device" variant
+of each probe, or (b) a carefully reviewed signature bump with explicit
+deprecation. This is intentionally not expanded now: it is secondary, and the
+task directs not to broaden every probe automatically. The new `dep-complete`
+probe deliberately matches the other dep probes (no device arg) to keep the softdep
+group consistent; if device identity is adopted, it should be added to the whole
+group together.
+
+## 10. Validation report (static vs build vs runtime)
+
+- **Static/source checks**: performed — triple consistency, stub compile of
+  `ffs_sdt.c` and representative call sites, review of all new call sites and
+  their lock/context, confirmation that no filesystem behavior changed. See
+  section 8.
+- **Build checks**: NOT run here (no FreeBSD toolchain). To run on FreeBSD:
+  `make build` (Clang) with `KDTRACE_HOOKS`, then the `KDTRACE_HOOKS`-disabled
+  build.
+- **Runtime / probe-registration / firing / argument-value / semantic checks**:
+  NOT run here. The maintainer must run `dtrace -l -P ufs`,
+  `dtrace -lv -P ufs`, and the example scripts on FreeBSD, on a verified UFS
+  test directory, with Soft Updates enabled where relevant. Do not treat probe
+  appearance in `dtrace -l` as proof of firing or correct argument values.

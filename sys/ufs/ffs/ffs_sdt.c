@@ -41,7 +41,11 @@ SDT_PROVIDER_DEFINE(ufs);
  */
 SDT_PROBE_DEFINE4(ufs, , ffs_alloc, alloc,
     "ino_t", "uint64_t", "uint32_t", "uint32_t");
+SDT_PROBE_DEFINE5(ufs, , ffs_alloc, alloc__success,
+    "ino_t", "uint64_t", "uint64_t", "uint32_t", "uint32_t");
 SDT_PROBE_DEFINE5(ufs, , ffs_alloc, alloc__fail,
+    "ino_t", "uint64_t", "uint32_t", "uint32_t", "int");
+SDT_PROBE_DEFINE5(ufs, , ffs_realloccg, realloccg__fail,
     "ino_t", "uint64_t", "uint32_t", "uint32_t", "int");
 
 /*
@@ -57,6 +61,8 @@ SDT_PROBE_DEFINE2(ufs, , ffs_freefile, inode__free,
  */
 SDT_PROBE_DEFINE2(ufs, , ffs_valloc, inode__alloc,
     "ino_t", "uint32_t");
+SDT_PROBE_DEFINE2(ufs, , ffs_valloc, inode__alloc__fail,
+    "uint32_t", "int");
 
 /*
  * Cylinder group block allocation/release
@@ -90,4 +96,10 @@ SDT_PROBE_DEFINE2(ufs, , softdep_setup_blkmapdep, dep__blkmap,
 SDT_PROBE_DEFINE2(ufs, , softdep_setup_inofree, dep__inofree,
     "ino_t", "uint32_t");
 SDT_PROBE_DEFINE2(ufs, , softdep_setup_blkfree, dep__blkfree,
+    "uint64_t", "uint32_t");
+
+/*
+ * Soft updates lifecycle (separate stage)
+ */
+SDT_PROBE_DEFINE2(ufs, , handle_written_bmsafemap, dep__complete,
     "uint64_t", "uint32_t");

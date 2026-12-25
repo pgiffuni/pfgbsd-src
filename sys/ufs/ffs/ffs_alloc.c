@@ -210,6 +210,8 @@ retry:
 		else
 			UFS_INODE_SET_FLAG(ip, IN_CHANGE | IN_UPDATE);
 		*bnp = bno;
+		FFS_SDT_PROBE5(ffs_alloc, alloc__success, ip->i_number, lbn,
+		    bno, (uint32_t)size, (uint32_t)flags);
 		return (0);
 	}
 nospace:
@@ -228,6 +230,8 @@ nospace:
 	}
 	if (ffs_fsfail_cleanup_locked(ump, 0)) {
 		UFS_UNLOCK(ump);
+		FFS_SDT_PROBE5(ffs_alloc, alloc__fail, ip->i_number, lbn,
+		    (uint32_t)size, (uint32_t)flags, ENXIO);
 		return (ENXIO);
 	}
 	if (reclaimed > 0 &&
@@ -465,6 +469,8 @@ nospace:
 		brelse(bp);
 	if (ffs_fsfail_cleanup_locked(ump, 0)) {
 		UFS_UNLOCK(ump);
+		FFS_SDT_PROBE5(ffs_realloccg, realloccg__fail, ip->i_number,
+		    lbprev, (uint32_t)osize, (uint32_t)nsize, ENXIO);
 		return (ENXIO);
 	}
 	if (reclaimed > 0 &&
@@ -476,6 +482,8 @@ nospace:
 	} else {
 		UFS_UNLOCK(ump);
 	}
+	FFS_SDT_PROBE5(ffs_realloccg, realloccg__fail, ip->i_number,
+	    lbprev, (uint32_t)osize, (uint32_t)nsize, ENOSPC);
 	return (ENOSPC);
 }
 
@@ -1218,6 +1226,8 @@ noinodes:
 	}
 	if (ffs_fsfail_cleanup_locked(ump, 0)) {
 		UFS_UNLOCK(ump);
+		FFS_SDT_PROBE2(ffs_valloc, inode__alloc__fail, (uint32_t)mode,
+		    ENXIO);
 		return (ENXIO);
 	}
 	if (ppsratecheck(&ump->um_last_fullmsg, &ump->um_secs_fullmsg, 1)) {
@@ -1228,6 +1238,8 @@ noinodes:
 	} else {
 		UFS_UNLOCK(ump);
 	}
+	FFS_SDT_PROBE2(ffs_valloc, inode__alloc__fail, (uint32_t)mode,
+	    ENOSPC);
 	return (ENOSPC);
 }
 

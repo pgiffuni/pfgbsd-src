@@ -12310,6 +12310,9 @@ handle_written_bmsafemap(
 		inodedep->id_bmsafemap = NULL;
 	}
 	LIST_REMOVE(bmsafemap, sm_next);
+	if (flags & WRITESUCCEEDED)
+		FFS_SDT_PROBE2(handle_written_bmsafemap, dep__complete,
+		    bmsafemap->sm_cg, (uint32_t)flags);
 	if (chgs == 0 && LIST_EMPTY(&bmsafemap->sm_jaddrefhd) &&
 	    LIST_EMPTY(&bmsafemap->sm_jnewblkhd) &&
 	    LIST_EMPTY(&bmsafemap->sm_newblkhd) &&

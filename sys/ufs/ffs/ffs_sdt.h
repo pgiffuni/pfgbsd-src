@@ -68,11 +68,28 @@ SDT_PROVIDER_DECLARE(ufs);
  *
  * ffs_alloc(): allocate block(s) for logical block lbn.
  *   alloc (ino_t ino, uint64_t lbn, uint32_t size, uint32_t flags)
+ *       Compatibility event emitted at ffs_alloc() entry. It represents an
+ *       ATTEMPT, not a successful allocation. Retained as the stable
+ *       attempt event; do not also emit a separate "attempt" probe.
+ *   alloc-success (ino_t ino, uint64_t lbn, uint64_t pblk, uint32_t size,
+ *       uint32_t flags)
+ *       Emitted only after the allocation succeeded and the physical block
+ *       is known (ffs_alloc returns 0).
  *   alloc-fail (ino_t ino, uint64_t lbn, uint32_t size, uint32_t flags,
- *               int error)
+ *       int error)
+ *       Terminal failure of ffs_alloc with its error (ENOSPC or ENXIO).
+ *       Not emitted for intermediate quota/retry conditions.
+ * ffs_realloccg(): reallocate a fragment/block (extend in place or move).
+ *   realloccg-fail (ino_t ino, uint64_t lbprev, uint32_t osize,
+ *       uint32_t nsize, int error)
+ *       Terminal failure of ffs_realloccg (ENOSPC/ENXIO). Propagated
+ *       bread()/chkdq() errors from subordinate operations are NOT reported
+ *       here; the internal retry/cleanup attempt is not a failure.
  */
 SDT_PROBE_DECLARE(ufs, , ffs_alloc, alloc);
+SDT_PROBE_DECLARE(ufs, , ffs_alloc, alloc__success);
 SDT_PROBE_DECLARE(ufs, , ffs_alloc, alloc__fail);
+SDT_PROBE_DECLARE(ufs, , ffs_realloccg, realloccg__fail);
 
 /*
  * ffs_freefile(): free an inode and its blocks.
@@ -85,8 +102,14 @@ SDT_PROBE_DECLARE(ufs, , ffs_freefile, inode__free);
 /*
  * ffs_valloc(): allocate a new inode.
  *   inode-alloc (ino_t ino, uint32_t mode)
+ *       Emitted after an inode number has been granted (before vnode
+ *       materialization). Represents a successful inode allocation.
+ *   inode-alloc-fail (uint32_t mode, int error)
+ *       Terminal failure of ffs_valloc (ENXIO/ENOSPC). Does not include
+ *       the internal retry/cleanup attempt.
  */
 SDT_PROBE_DECLARE(ufs, , ffs_valloc, inode__alloc);
+SDT_PROBE_DECLARE(ufs, , ffs_valloc, inode__alloc__fail);
 
 /*
  * Block allocation within a cylinder group.
@@ -133,5 +156,17 @@ SDT_PROBE_DECLARE(ufs, , softdep_setup_inomapdep, dep__inomap);
 SDT_PROBE_DECLARE(ufs, , softdep_setup_blkmapdep, dep__blkmap);
 SDT_PROBE_DECLARE(ufs, , softdep_setup_inofree, dep__inofree);
 SDT_PROBE_DECLARE(ufs, , softdep_setup_blkfree, dep__blkfree);
+/*
+ * Dependency lifecycle (separate stage).
+ *
+ * dep-complete (uint64_t cg, uint32_t flags) is emitted from
+ * handle_written_bmsafemap() when a cylinder-group map buffer is written
+ * successfully; flags carries the WRITESUCCEEDED (and other) work flag.
+ * It reports that the cylinder group map write completed, so the
+ * dependencies tracked by that bmsafemap have their map update complete.
+ * This is a completion transition for the map write, not for every
+ * individual dependency and not proof of stable storage for all metadata.
+ */
+SDT_PROBE_DECLARE(ufs, , handle_written_bmsafemap, dep__complete);
 
 #endif /* _FFS_SDT_H_ */
