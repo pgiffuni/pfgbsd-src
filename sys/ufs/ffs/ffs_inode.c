@@ -105,7 +105,7 @@ ffs_update(struct vnode *vp, int waitfor)
 	ip = VTOI(vp);
 	if ((ip->i_flag & IN_MODIFIED) == 0 && waitfor == 0)
 		return (0);
-	FFS_SDT_PROBE2(inode__update, ip->i_number, waitfor);
+	FFS_SDT_PROBE2(ffs_update, inode__update, ip->i_number, waitfor);
 	ip->i_flag &= ~(IN_LAZYACCESS | IN_LAZYMOD | IN_MODIFIED);
 	/*
 	 * The IN_SIZEMOD and IN_IBLKDATA flags indicate changes to the

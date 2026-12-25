@@ -47,7 +47,7 @@ SDT_PROBE_DEFINE5(ufs, , ffs_alloc, alloc__fail,
 /*
  * Inode and block free
  */
-SDT_PROBE_DEFINE2(ufs, , ffs_freefile, free,
+SDT_PROBE_DEFINE2(ufs, , ffs_vfree, free,
     "ino_t", "uint32_t");
 SDT_PROBE_DEFINE2(ufs, , ffs_freefile, inode__free,
     "ino_t", "uint32_t");

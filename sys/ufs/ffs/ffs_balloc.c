@@ -911,7 +911,7 @@ ffs_balloc_ufs2(struct vnode *vp, off_t startoffset, int size,
 		allocib = &dp->di_ib[indirs[0].in_off];
 		*allocib = nb;
 		UFS_INODE_SET_FLAG(ip, IN_CHANGE | IN_UPDATE | IN_IBLKDATA);
-		FFS_SDT_PROBE4(indir__update, ip->i_number,
+		FFS_SDT_PROBE4(ffs_balloc_ufs2, indir__update, ip->i_number,
 		    (int64_t)indirs[1].in_lbn, (int64_t)dbtofsb(fs, nb),
 		    (int)num + 1);
 	}

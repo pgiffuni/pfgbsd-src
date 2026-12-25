@@ -107,7 +107,11 @@ I/O completion.
 
 All probes use the `ufs:<module>:<func>:<name>` form with an empty module.
 Hyphens in names are `double underscore` in the C identifier (`alloc-fail` ->
-`alloc__fail`). Types are declared in `ffs_sdt.c`.
+`alloc__fail`). The call-site helper `FFS_SDT_PROBE<N>(func, name, ...)` takes
+the defining C function and the probe name and passes them into the `func` and
+`name` slots of `SDT_PROBE*`; this keeps the emitted symbol
+(`sdt_ufs__<func>_<name>`) identical to the `SDT_PROBE_DEFINE*` in
+`ffs_sdt.c`. Probe argument types are declared only in `ffs_sdt.c`.
 
 | Probe | Args (type) | Meaning |
 |-------|-------------|---------|

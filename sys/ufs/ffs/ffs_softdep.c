@@ -5313,7 +5313,7 @@ softdep_setup_inomapdep(
 	}
 	inodedep->id_bmsafemap = bmsafemap;
 	inodedep->id_state &= ~DEPCOMPLETE;
-	FFS_SDT_PROBE2(dep__inomap, newinum, UFS_DDTYPE_INODEMAP);
+	FFS_SDT_PROBE2(softdep_setup_inomapdep, dep__inomap, newinum, UFS_DDTYPE_INODEMAP);
 	FREE_LOCK(ITOUMP(ip));
 }
 
@@ -5395,7 +5395,7 @@ softdep_setup_blkmapdep(
 	}
 	newblk->nb_bmsafemap = bmsafemap;
 	newblk->nb_jnewblk = jnewblk;
-	FFS_SDT_PROBE2(dep__blkmap, newblkno, UFS_DDTYPE_BLKMAP);
+	FFS_SDT_PROBE2(softdep_setup_blkmapdep, dep__blkmap, newblkno, UFS_DDTYPE_BLKMAP);
 	FREE_LOCK(ump);
 }
 
@@ -11028,7 +11028,7 @@ softdep_setup_inofree(struct mount *mp,
 		jwork_move(&bp->b_dep, wkhd);
 	}
 	FREE_LOCK(ump);
-	FFS_SDT_PROBE2(dep__inofree, ino, UFS_DDTYPE_INOFREE);
+	FFS_SDT_PROBE2(softdep_setup_inofree, dep__inofree, ino, UFS_DDTYPE_INOFREE);
 }
 
 /*
@@ -11149,7 +11149,7 @@ softdep_setup_blkfree(
 	}
 #endif
 	FREE_LOCK(ump);
-	FFS_SDT_PROBE2(dep__blkfree, blkno, UFS_DDTYPE_BLKFREE);
+	FFS_SDT_PROBE2(softdep_setup_blkfree, dep__blkfree, blkno, UFS_DDTYPE_BLKFREE);
 }
 
 /*

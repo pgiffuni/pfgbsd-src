@@ -43,16 +43,22 @@
  * macros in ffs_sdt.c; the declarations here use the four-argument form.
  */
 
-#define	FFS_SDT_PROBE1(probe, arg0)					\
-	SDT_PROBE1(ufs, , , probe, arg0)
-#define	FFS_SDT_PROBE2(probe, arg0, arg1)				\
-	SDT_PROBE2(ufs, , , probe, arg0, arg1)
-#define	FFS_SDT_PROBE3(probe, arg0, arg1, arg2)			\
-	SDT_PROBE3(ufs, , , probe, arg0, arg1, arg2)
-#define	FFS_SDT_PROBE4(probe, arg0, arg1, arg2, arg3)		\
-	SDT_PROBE4(ufs, , , probe, arg0, arg1, arg2, arg3)
-#define	FFS_SDT_PROBE5(probe, arg0, arg1, arg2, arg3, arg4)	\
-	SDT_PROBE5(ufs, , , probe, arg0, arg1, arg2, arg3, arg4)
+/*
+ * Call-site helpers.  The first two arguments are the defining C function
+ * and the probe name; they are passed in the func and name slots of the
+ * SDT_PROBE* macros so that the emitted symbol matches the SDT_PROBE_DEFINE*
+ * in ffs_sdt.c (e.g. ffs_alloc/alloc -> sdt_ufs__ffs_alloc_alloc).
+ */
+#define	FFS_SDT_PROBE1(func, name, arg0)				\
+	SDT_PROBE1(ufs, , func, name, arg0)
+#define	FFS_SDT_PROBE2(func, name, arg0, arg1)			\
+	SDT_PROBE2(ufs, , func, name, arg0, arg1)
+#define	FFS_SDT_PROBE3(func, name, arg0, arg1, arg2)			\
+	SDT_PROBE3(ufs, , func, name, arg0, arg1, arg2)
+#define	FFS_SDT_PROBE4(func, name, arg0, arg1, arg2, arg3)		\
+	SDT_PROBE4(ufs, , func, name, arg0, arg1, arg2, arg3)
+#define	FFS_SDT_PROBE5(func, name, arg0, arg1, arg2, arg3, arg4)	\
+	SDT_PROBE5(ufs, , func, name, arg0, arg1, arg2, arg3, arg4)
 
 /* Declare the UFS provider */
 SDT_PROVIDER_DECLARE(ufs);
@@ -70,10 +76,10 @@ SDT_PROBE_DECLARE(ufs, , ffs_alloc, alloc__fail);
 
 /*
  * ffs_freefile(): free an inode and its blocks.
- *   free (ino_t ino, uint32_t mode)
- *   inode-free (ino_t ino, uint32_t mode)
+ *   free (ino_t ino, uint32_t mode)          -- from ffs_vfree()
+ *   inode-free (ino_t ino, uint32_t mode)    -- from ffs_freefile()
  */
-SDT_PROBE_DECLARE(ufs, , ffs_freefile, free);
+SDT_PROBE_DECLARE(ufs, , ffs_vfree, free);
 SDT_PROBE_DECLARE(ufs, , ffs_freefile, inode__free);
 
 /*

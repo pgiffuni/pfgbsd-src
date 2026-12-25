@@ -456,7 +456,7 @@ ufs_bmaparray(struct vnode *vp,
 		else
 			*bnp = -1;
 	}
-	FFS_SDT_PROBE3(bmap, ip->i_number, (int64_t)bn, (int64_t)*bnp);
+	FFS_SDT_PROBE3(ufs_bmaparray, bmap, ip->i_number, (int64_t)bn, (int64_t)*bnp);
 	return (0);
 }
 
