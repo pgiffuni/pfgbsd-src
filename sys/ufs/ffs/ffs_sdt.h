@@ -1,7 +1,7 @@
 /*-
  * SPDX-License-Identifier: BSD-2-Clause
  *
- * Copyright (c) 2026 The FreeBSD Foundation
+ * Copyright (c) 2026 Pedro Giffuni
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -24,8 +24,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * SPDX-License-Identifier: BSD-2-Clause
  */
 
 #ifndef _FFS_SDT_H_
@@ -168,5 +166,4 @@ SDT_PROBE_DECLARE(ufs, , softdep_setup_blkfree, dep__blkfree);
  * individual dependency and not proof of stable storage for all metadata.
  */
 SDT_PROBE_DECLARE(ufs, , handle_written_bmsafemap, dep__complete);
-
 #endif /* _FFS_SDT_H_ */
