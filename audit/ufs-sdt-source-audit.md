@@ -136,7 +136,47 @@ the defining C function and the probe name and passes them into the `func` and
 | `dep-inofree` | `ino_t ino, uint32_t type` | Deferred inode free recorded; `type` = `UFS_DDTYPE_INOFREE`. |
 | `dep-blkfree` | `uint64_t blkno, uint32_t type` | Deferred block free recorded; `type` = `UFS_DDTYPE_BLKFREE`. |
 
-## 5. Lifetime, locking, module-boundary concerns
+See [Event semantics](#5-event-semantics-independent-of-probe-ids) for what
+each event guarantees (request vs. success vs. failure vs. persistence),
+independent of the probe IDs.
+
+## 5. Event semantics (independent of probe IDs)
+
+This section states what each event *means* to a consumer, regardless of the
+probe identifier chosen. The categories are: **request** (an operation is
+attempted/initiated), **success** (a logical in-core state change has been
+made), **failure** (an operation definitively failed), and **persistence**
+(whether the change is guaranteed on stable storage). No event in this
+provider reports completion of the physical disk I/O; that is left to the
+generic `io` provider.
+
+| Event | Phase | Guarantee at the probe point |
+|-------|-------|------------------------------|
+| `alloc` | request | An allocation attempt for logical block `lbn` with the given `size`/`flags`. Fires before the search; says nothing about success. |
+| `alloc-fail` | failure | The `ffs_alloc` path is exhausted and returns `ENOSPC` (after cleanup/retry). A final failure, not a transient one. |
+| `inode-alloc` | success (logical) | An inode number has been granted by `ffs_nodealloccg` (in-core free map updated). The vnode is not yet materialized; this is the allocation, before vnode creation. |
+| `inode-free` | success (logical) | The inode's in-use bit has been cleared in the cylinder group and the cg counts updated (logical free-map change), before any deferred softdep free or writeback. |
+| `free` | request | A public "free this inode" request has entered `ffs_vfree`, before the softdep/non-softdep split. Says nothing about whether it succeeds. |
+| `cg-alloc` | success (logical) | A full block has been cleared in its cylinder group (bitmap/counts updated in-core), immediately before returning. |
+| `cg-free` | success (logical) | A block/fragment has been set free in its cylinder group (bitmap/counts updated in-core), before the deferred softdep free and before `bdwrite`. |
+| `bmap` | success (mapping) | A logical-to-physical mapping has been resolved for one block (or reported unmapped as `-1`). Pure lookup; no allocation implied. |
+| `indir-update` | success (logical) | An indirect block has been allocated and installed into the inode's `di_ib` pointer (logical mapping update). |
+| `inode-update` | request (entry) | Entry into `ffs_update` because the inode is dirty (`IN_MODIFIED` or `waitfor`). Reports that an update is being performed; `waitfor` distinguishes synchronous from lazy. It is **not** completion of the disk write. |
+| `dep-inomap` / `dep-blkmap` | success (dependency creation) | A soft-update dependency has been created and linked for the inode/block map. Creation only — not completion. |
+| `dep-inofree` / `dep-blkfree` | success (dependency creation) | A deferred free dependency has been recorded. Creation only — not completion, cancellation, or flush. |
+
+Persistence notes:
+
+- None of the allocation/mapping/free events imply the change is durable.
+  They reflect in-core (or buffer) state; the actual writeback and any
+  softdep dependency completion happen later and are not reported here.
+- `inode-update` with `waitfor != 0` requests a synchronous inode write, but
+  the probe fires on entry, so it does not by itself prove the write
+  completed.
+- `alloc-fail` is the only failure event; it is specific to the `ENOSPC`
+  path of `ffs_alloc` and does not cover `ffs_realloccg` failures.
+
+## 6. Lifetime, locking, module-boundary concerns
 
 - **No stack-local pointers.** All arguments are scalars (numbers), so no
   pointer lifetime issues. Objects are referenced by inode/block number,
@@ -163,7 +203,7 @@ the defining C function and the probe name and passes them into the `func` and
   exposing them at a single point risks reporting invalid object state.
   This is deliberate per the task's "omit if not safe" rule.
 
-## 6. Deferred / omitted softdep events
+## 7. Deferred / omitted softdep events
 
 - Dependency completion (`DEPCOMPLETE`), cancellation (`GOINGAWAY`/cancel),
   and metadata flush/`softdep_fsync`/`softdep_setup_sbupdate` are deferred.
@@ -176,7 +216,7 @@ the defining C function and the probe name and passes them into the `func` and
   ids already present in the worklist, and to validate object validity with
   the invariants already present in those functions.
 
-## 7. Build / verification status
+## 8. Build / verification status
 
 The new files were syntax-checked with the real `sys/sys/sdt.h` macro set
 (4-argument `SDT_PROBE_DECLARE`, N-argument `SDT_PROBE_DEFINE*` with type
