@@ -55,6 +55,11 @@ SDT_PROVIDER_DECLARE(ext2fs);
  * arg1: Textual message
  */
 SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext4_ext_check_header, extents_trace, "int", "char*");
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext4_ext_find_extent, extents_trace, "int", "char*");
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext4_ext_insert_index, extents_trace, "int", "char*");
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext4_ext_split, extents_trace, "int", "char*");
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext4_ext_rm_leaf, extents_trace, "int", "char*");
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext4_read_extent_tree_block, extents_trace, "int", "char*");
 SDT_PROBE_DEFINE3(ext2fs, ext2fs, ext4_ext_realloc_extent, ext4_reallocblks_realloc, "int", "int",
     "int");
 

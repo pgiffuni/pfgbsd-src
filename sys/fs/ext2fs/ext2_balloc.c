@@ -56,6 +56,8 @@
 
 SDT_PROVIDER_DECLARE(ext2fs);
 
+SDT_PROBE_DEFINE2(ext2fs, ext2fs, ext2_balloc, alloc_trace, "int", "char*");
+
 /*
  * ext2_alloc.c defines this probe; here it is only used.  Without
  * KDTRACE_HOOKS every SDT macro expands to nothing, so the missing

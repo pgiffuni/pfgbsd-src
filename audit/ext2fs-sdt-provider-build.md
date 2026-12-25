@@ -24,8 +24,6 @@ cd /usr/src/sys/modules/ext2fs
 make KERN_OPTS="... MKDTRACE_HOOKS .."
 ```
 
-The `sys/modules/ext2fs/Makefile` includes `opt_ext2fs_failpoints.h` which requires the `EXT2FS_FAILPOINTS` option to be defined in `sys/conf/options`.
-
 ## Platform Compatibility
 
 | Architecture | Compiler | Build Type | Probes Available | Notes |
@@ -46,7 +44,6 @@ The `sys/modules/ext2fs/Makefile` includes `opt_ext2fs_failpoints.h` which requi
 ### Optional Options
 
 - `MKDTRACE_HOOKS` - Kbuild variable that enables `KDTRACE_HOOKS`
-- `EXT2FS_FAILPOINTS` - Required for test/fault-injection probes
 
 ## Verification
 
@@ -74,11 +71,6 @@ dmesg | grep -i sdt
 
 | File | Change |
 |------|--------|
-| `sys/conf/options` | Added `EXT2FS_FAILPOINTS` option |
-| `sys/conf/NOTES` | Documented `EXT2FS_FAILPOINTS` option |
-| `sys/fs/ext2fs/ext2fs_opts.h` | New file - includes opt header |
-| `sys/fs/ext2fs/ext2fs_failpoint.h` | New file - fail point definitions |
-| `sys/fs/ext2fs/ext2_softdep.h` | Includes ext2fs_failpoint.h |
 | `sys/fs/ext2fs/ext2_softdep.c` | Added SDT probes for dep lifecycle |
 | `sys/fs/ext2fs/ext2_balloc.c` | Anchored all SDT probes |
 | `sys/fs/ext2fs/ext2_csum.c` | Anchored all SDT probes |
@@ -90,7 +82,6 @@ dmesg | grep -i sdt
 | `sys/fs/ext2fs/ext2_lookup.c` | Anchored all SDT probes |
 | `sys/fs/ext2fs/ext2_vfsops.c` | Anchored all SDT probes |
 | `sys/fs/ext2fs/ext2_vnops.c` | Anchored SDT probe |
-| `sys/modules/ext2fs/Makefile` | Added opt_ext2fs_failpoints.h |
 
 ## Test Script
 
