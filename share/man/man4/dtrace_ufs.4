@@ -1,0 +1,435 @@
+.\" Copyright (c) 2026 Pedro Giffuni
+.\"
+.\" Redistribution and use in source and binary forms, with or without
+.\" modification, are permitted provided that the following conditions
+.\" are met:
+.\" 1. Redistributions of source code must retain the above copyright
+.\"    notice, this list of conditions and the following disclaimer.
+.\" 2. Redistributions in binary form must reproduce the above copyright
+.\"    notice, this list of conditions and the following disclaimer in the
+.\"    documentation and/or other materials provided with the distribution.
+.\"
+.\" THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+.\" ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+.\" IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+.\" ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+.\" FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+.\" DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+.\" OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+.\" HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+.\" LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+.\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+.\" SUCH DAMAGE.
+.\"
+.Dd December 25, 2026
+.Dt DTRACE_UFS 4
+.Os
+.Sh NAME
+.Nm dtrace_ufs
+.Nd a DTrace SDT provider for UFS/FFS allocation, mapping, and metadata events
+.Sh SYNOPSIS
+This provider is named
+.Nm ufs
+and uses an empty module component, so every probe identity is four-part:
+.Nm ufs
+:: function : probe.
+For example:
+.Bd -literal -offset indent
+ufs::ffs_alloc:alloc
+ufs::ffs_alloc:alloc-success
+ufs::ffs_alloc:alloc-fail
+ufs::ffs_realloccg:realloccg-fail
+ufs::ffs_vfree:free
+ufs::ffs_freefile:inode-free
+ufs::ffs_valloc:inode-alloc
+ufs::ffs_valloc:inode-alloc-fail
+ufs::ffs_alloccgblk:cg-alloc
+ufs::ffs_blkfree_cg:cg-free
+ufs::ufs_bmaparray:bmap
+ufs::ffs_balloc_ufs2:indir-update
+ufs::ffs_update:inode-update
+ufs::softdep_setup_inomapdep:dep-inomap
+ufs::softdep_setup_blkmapdep:dep-blkmap
+ufs::softdep_setup_inofree:dep-inofree
+ufs::softdep_setup_blkfree:dep-blkfree
+ufs::handle_written_bmsafemap:dep-complete
+.Ed
+In C, hyphens in probe names are written as double underscores
+(for example,
+.Sq Cm alloc__fail
+in the source corresponds to the
+.Sq Cm alloc-fail
+DTrace probe); DTrace users must use the hyphenated names shown here.
+.Sh DESCRIPTION
+The
+.Nm ufs
+provider exposes statically-defined tracing (SDT) probes for the FreeBSD
+UFS/FFS filesystem.
+It reports semantic filesystem events such as block and inode allocation and
+freeing, block mapping, indirect-block installation, inode metadata updates,
+and Soft Updates dependency setup and cylinder-group map-write completion.
+.Pp
+The provider is instrumentation only: it does not change filesystem behaviour,
+allocation policy, on-disk formats, or Soft Updates ordering.
+.Pp
+Probes fire at in-core or logical state-change points, not at physical I/O
+completion.
+Physical I/O start and completion are reported by the
+.Xr dtrace_io 4
+provider and must not be duplicated here.
+.Sh PROBES
+Probes are grouped by functionality.
+Each entry gives the probe identity, its defining C function, the number and
+declared types of its arguments, and the event it reports.
+The
+.Nm ufs
+provider has no translators, so arguments are accessed by position
+.Sq Fa args[n]
+or as raw integers; see
+.Sx ARGUMENTS .
+.Ss Block allocation and freeing
+The following probes track block allocation and freeing at the logical-block
+and cylinder-group levels.
+.Bl -tag -width "ufs::ffs_realloccg:realloccg-fail"
+.It Cm ufs::ffs_alloc:alloc
+in Fn ffs_alloc
+Args ino_t, uint64_t, uint32_t, uint32_t .
+Emits an allocation ATTEMPT at entry; not a successful allocation.
+.It Cm ufs::ffs_alloc:alloc-success
+in Fn ffs_alloc
+Args ino_t, uint64_t, uint64_t, uint32_t, uint32_t .
+Emitted only after the allocation succeeded, with the physical block.
+.It Cm ufs::ffs_alloc:alloc-fail
+in Fn ffs_alloc
+Args ino_t, uint64_t, uint32_t, uint32_t, int .
+Terminal ffs_alloc failure (ENOSPC or ENXIO); not emitted for intermediate
+quota or retry conditions.
+.It Cm ufs::ffs_realloccg:realloccg-fail
+in Fn ffs_realloccg
+Args ino_t, uint64_t, uint32_t, uint32_t, int .
+Terminal ffs_realloccg failure; propagated bread()/chkdq() errors are not
+reported.
+.It Cm ufs::ffs_alloccgblk:cg-alloc
+in Fn ffs_alloccgblk
+Args uint64_t, uint64_t, uint32_t .
+A full block has been cleared in its cylinder group (in-core).
+.It Cm ufs::ffs_blkfree_cg:cg-free
+in Fn ffs_blkfree_cg
+Args uint64_t, uint64_t, uint32_t .
+A block/fragment has been set free in its cylinder group (in-core), before
+any deferred Soft Updates free or buffer writeback.
+.El
+.Ss Inode allocation and freeing
+These probes track inode-table (inode-map) changes and are distinct from the
+block probes above.
+.Bl -tag -width "ufs::ffs_valloc:inode-alloc-fail"
+.It Cm ufs::ffs_valloc:inode-alloc
+in Fn ffs_valloc
+Args ino_t, uint32_t .
+An inode number has been granted (before vnode materialization).
+.It Cm ufs::ffs_valloc:inode-alloc-fail
+in Fn ffs_valloc
+Args uint32_t, int .
+Terminal ffs_valloc failure (ENOSPC or ENXIO); the internal retry/cleanup
+attempt is not reported.
+.It Cm ufs::ffs_freefile:inode-free
+in Fn ffs_freefile
+Args ino_t, uint32_t .
+The inode's in-core free-map bit has been cleared (logical free), before any
+deferred Soft Updates free or writeback.
+.It Cm ufs::ffs_vfree:free
+in Fn ffs_vfree
+Args ino_t, uint32_t .
+A public free request has entered ffs_vfree, before the Soft
+Updates/non-Soft Updates split; says nothing about success.
+.El
+.Ss Block mapping and indirect-block updates
+.Bl -tag -width "ufs::ffs_balloc_ufs2:indir-update"
+.It Cm ufs::ufs_bmaparray:bmap
+in Fn ufs_bmaparray
+Args ino_t, int64_t, int64_t .
+A logical-to-physical mapping lookup has been resolved; Fa args[2] :\-1
+means not allocated (a hole).
+This is a mapping lookup, not proof of physical device I/O and not an
+allocation; reads are included and it may be high-frequency.
+.It Cm ufs::ffs_balloc_ufs2:indir-update
+in Fn ffs_balloc_ufs2
+Args ino_t, int64_t, int64_t, int .
+A single-level indirect block has been allocated and installed into the
+inode's indirect pointer (UFS2 path).
+This does not cover all indirect-block activity.
+.El
+.Ss Inode updates
+.Bl -tag -width "ufs::ffs_update:inode-update"
+.It Cm ufs::ffs_update:inode-update
+in Fn ffs_update
+Args ino_t, int .
+Entry into ffs_update because the inode is dirty.
+Fa args[1]
+(non-zero) requests a synchronous update; the probe fires on entry and does
+not indicate I/O completion or stable storage.
+.El
+.Ss Soft Updates dependency setup
+The following probes are emitted only when the relevant Soft Updates code paths
+are used, i.e. only on a UFS filesystem mounted with Soft Updates.
+They report dependency setup and, for
+.Sq Cm dep-complete
+, a successful cylinder-group map write; they do not report dependency
+completion.
+The second argument of the dependency probes is the dependency type: 1 = inode
+map, 2 = block map, 3 = inode free, 4 = block free
+(the
+.Sq UFS_DDTYPE_*
+constants).
+.Bl -tag -width "ufs::softdep_setup_inomapdep:dep-inomap"
+.It Cm ufs::softdep_setup_inomapdep:dep-inomap
+in Fn softdep_setup_inomapdep
+Args ino_t, uint32_t .
+A Soft Updates dependency was created for an inode map.
+.It Cm ufs::softdep_setup_blkmapdep:dep-blkmap
+in Fn softdep_setup_blkmapdep
+Args uint64_t, uint32_t .
+A Soft Updates dependency was created for a block map.
+.It Cm ufs::softdep_setup_inofree:dep-inofree
+in Fn softdep_setup_inofree
+Args ino_t, uint32_t .
+A deferred inode free was recorded.
+.It Cm ufs::softdep_setup_blkfree:dep-blkfree
+in Fn softdep_setup_blkfree
+Args uint64_t, uint32_t .
+A deferred block free was recorded.
+.It Cm ufs::handle_written_bmsafemap:dep-complete
+in Fn handle_written_bmsafemap
+Args uint64_t, uint32_t .
+The cylinder-group map buffer was written successfully
+.Sq Cm WRITESUCCEEDED ;
+the dependencies tracked by that bmsafemap had their map-update
+.Sq Cm DEPCOMPLETE
+transition applied.
+This is map-write completion, not completion of every individual dependency
+and not proof of durable storage for all metadata.
+.El
+.Sh ARGUMENTS
+Argument types are the declared kernel types; DTrace renders them per the
+metadata reported by
+.Cm dtrace -lv .
+Per-probe meanings are in
+.Sx PROBES .
+.Bl -column -offset indent "Argument" "Type" "Meaning"
+.It Sy Argument Sy Type Sy Meaning
+.It Fa args[n] Ta ino_t Ta An inode number.
+.It Fa args[n] Ta uint64_t Ta A 64-bit unsigned value: physical block, cylinder group, or size/block depending on the probe.
+.It Fa args[n] Ta uint32_t Ta A 32-bit unsigned value: allocation size in bytes, inode mode, dependency type, or flags.
+.It Fa args[n] Ta int64_t Ta A signed 64-bit value: logical or physical block; negative can denote unmapped (for example -1 for a hole in bmap).
+.It Fa args[n] Ta int Ta A signed 32-bit value: error code, indirection level, or the waitfor flag.
+.El
+.Np
+Because there are no translators, access arguments by position
+.Sq Fa args[n] ;
+do not use named members such as
+.Sq args->ino .
+.Sh EXAMPLES
+The following examples use runtime hyphenated probe names and positional
+arguments, with casts in
+.Cm printf()
+where signedness or width differs from the default print format.
+Do not assume
+.Pa /tmp
+is UFS; run them against a verified UFS directory.
+.Ss A. Allocation activity
+Show attempts, successes, and terminal failures separately.
+.Bd -literal -offset indent
+dtrace -q -P ufs -n '
+ufs::ffs_alloc:alloc
+{
+	@attempts[args[0]] = count();
+}
+ufs::ffs_alloc:alloc-success
+{
+	@success[args[0]] = count();
+	printf("alloc-success ino=%d lbn=%llu pblk=%llu size=%u flags=%u\\n",
+	    args[0], args[1], args[2], args[3], args[4]);
+}
+ufs::ffs_alloc:alloc-fail
+{
+	@failures[args[0]] = count();
+	printf("alloc-fail ino=%d lbn=%llu size=%u flags=%u err=%d\\n",
+	    args[0], args[1], args[2], args[3], args[4]);
+}
+' -c 'dd if=/dev/zero of=/path/on/ufs/f bs=1k count=500'
+.Ed
+Here
+.Sq Fa args[0]
+is the inode and
+.Sq Fa args[1]
+the logical block;
+.Sq Cm alloc-success
+adds the physical block in
+.Sq Fa args[2] ,
+while
+.Sq Cm alloc-fail
+reports the error in
+.Sq Fa args[4] .
+.Ss B. Block mapping
+Show inode, logical block, and physical block, preserving signedness of the
+block arguments.
+.Bd -literal -offset indent
+dtrace -q -P ufs -n '
+ufs::ufs_bmaparray:bmap
+{
+	printf("bmap ino=%d lbn=%lldf pbn=%lldf\\n",
+	    args[0], args[1], args[2]);
+}
+' -c 'cat /path/on/ufs/file > /dev/null'
+.Ed
+A
+.Sq Cm bmap
+with
+.Sq Fa args[2] :\-1
+denotes an unmapped block (hole).
+.Ss C. Inode activity
+Show inode allocation, freeing, and updates.
+.Bd -literal -offset indent
+dtrace -q -P ufs -n '
+ufs::ffs_valloc:inode-alloc
+{
+	printf("inode-alloc ino=%d mode=%o\\n", args[0], args[1]);
+}
+ufs::ffs_freefile:inode-free
+{
+	printf("inode-free ino=%d mode=%o\\n", args[0], args[1]);
+}
+ufs::ffs_update:inode-update
+{
+	printf("inode-update ino=%d waitfor=%d\\n", args[0], args[1]);
+}
+' -c 'touch /path/on/ufs/i && echo x >> /path/on/ufs/i && rm /path/on/ufs/i'
+.Ed
+.Ss D. Soft Updates dependencies
+These fire only when the filesystem actually uses Soft Updates.
+Show dependency setup events and the map-write completion.
+.Bd -literal -offset indent
+dtrace -q -P ufs -n '
+ufs::softdep_setup_inomapdep:dep-inomap
+{
+	@dep_inomap[args[1]] = count();
+}
+ufs::softdep_setup_blkmapdep:dep-blkmap
+{
+	@dep_blkmap[args[1]] = count();
+}
+ufs::softdep_setup_inofree:dep-inofree
+{
+	@dep_inofree[args[1]] = count();
+}
+ufs::softdep_setup_blkfree:dep-blkfree
+{
+	@dep_blkfree[args[1]] = count();
+}
+ufs::handle_written_bmsafemap:dep-complete
+{
+	printf("dep-complete cg=%llu flags=0x%x\\n", args[0], args[1]);
+}
+' -c 'touch /path/on/ufs/sd && echo hi > /path/on/ufs/sd && rm /path/on/ufs/sd && sync'
+.Ed
+The dependency type argument (Fa args[1] ) is 1 for inode map, 2 for block map,
+3 for inode free, and 4 for block free.
+If the filesystem is not mounted with Soft Updates, none of the
+.Sq Cm dep-*
+probes fire.
+.Ss E. Combined overview (smoke test)
+A compact initial smoke test.
+.Bd -literal -offset indent
+dtrace -q -P ufs -n '
+ufs::ffs_alloc:alloc           { @a = count(); }
+ufs::ffs_alloc:alloc-success   { @s = count(); }
+ufs::ffs_valloc:inode-alloc    { @ia = count(); }
+ufs::ffs_freefile:inode-free   { @ifr = count(); }
+ufs::ufs_bmaparray:bmap        { @bm = count(); }
+ufs::ffs_update:inode-update   { @iu = count(); }
+END
+{
+	print(@a);
+	print(@s);
+	print(@ia);
+	print(@ifr);
+	print(@bm);
+	print(@iu);
+}
+' -c 'mkdir -p /path/on/ufs/smoke && dd if=/dev/zero of=/path/on/ufs/smoke/f bs=1k count=2000 && sync && echo x >> /path/on/ufs/smoke/f && sync && rm -f /path/on/ufs/smoke/f && sync'
+.Ed
+Expect
+.Sq Cm @a , @s , @ia , @bm ,
+and
+.Sq Cm @iu
+to be non-zero, and
+.Sq Cm @ifr
+non-zero after the delete.
+Failure-only probes such as
+.Sq Cm alloc-fail ,
+.Sq Cm realloccg-fail ,
+and
+.Sq Cm inode-alloc-fail
+are expected to be absent in normal operation.
+.Sh IMPLEMENTATION NOTES
+This provider is implemented with the SDT framework in
+.Sy sys/ufs/ffs/ffs_sdt.c
+(declarations in
+.Sy sys/ufs/ffs/ffs_sdt.h )
+and is built as part of the FFS module/kernel.
+The module component is intentionally empty, so probes are associated with the
+linker module of their definition.
+Arguments are scalars only; no pointers are passed, and no locks, allocations,
+or dereferences are added at probe sites.
+.Pp
+Inode allocation/freeing and block allocation/freeing are distinct:
+.Sq Cm inode-alloc / inode-free
+track inode-table (inode-map) changes, while
+.Sq Cm cg-alloc / cg-free
+track cylinder-group block-bitmap changes for full blocks, and
+.Sq Cm alloc / alloc-success / alloc-fail
+track logical-block allocation requests at the
+.Fn ffs_alloc
+level.
+.Pp
+.Sq Cm bmap
+reports mapping lookups (including reads and holes), not allocations and not
+physical I/O completion.
+.Sq Cm inode-update
+fires on entry to the update path and does not prove write completion; the
+generic
+.Xr dtrace_io 4
+provider reports I/O start and completion.
+.Pp
+The Soft Updates dependency probes report dependency setup and cylinder-group
+map-write completion; individual dependency completion/cancellation is not
+instrumented because it is not safely observable at a single stable point.
+.Pp
+Probes do not identify the filesystem instance; with multiple UFS filesystems
+active, aggregation by inode/block number can be ambiguous. A future change
+could add a stable device identifier, but that would alter the positional
+interface and is intentionally deferred.
+.Pp
+Probe names use hyphens in DTrace and double underscores in C; users must
+write the hyphenated runtime names.
+.Sh COMPATIBILITY
+This is a FreeBSD-specific provider.
+The probes are not part of any other
+.Ar ufs
+DTrace interface and are not intended to be portable to other systems.
+.Sh SEE ALSO
+.Xr dtrace 1 ,
+.Xr SDT 9 ,
+.Xr dtrace_io 4 ,
+.Xr dtrace_vfs 4 ,
+.Xr ffs 5 ,
+.Xr ufs 5
+.Sh HISTORY
+The
+.Nm ufs
+DTrace SDT provider first appeared in FreeBSD.
+The initial probe set covered block/inode allocation and freeing, block
+mapping, indirect-block updates, inode updates, and Soft Updates dependency
+setup; later additions added an explicit allocation-success probe, additional
+failure probes (realloccg, inode-alloc), and a cylinder-group map-write
+completion probe.
