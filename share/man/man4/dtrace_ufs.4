@@ -68,6 +68,10 @@ UFS/FFS filesystem.
 It reports semantic filesystem events such as block and inode allocation and
 freeing, block mapping, indirect-block installation, inode metadata updates,
 and Soft Updates dependency setup and cylinder-group map-write completion.
+The provider currently registers 18 probes, listed under
+.Sx PROBES ;
+this list has been confirmed with
+.Cm dtrace -l -P ufs .
 .Pp
 The provider is instrumentation only: it does not change filesystem behaviour,
 allocation policy, on-disk formats, or Soft Updates ordering.
@@ -236,6 +240,13 @@ where signedness or width differs from the default print format.
 Do not assume
 .Pa /tmp
 is UFS; run them against a verified UFS directory.
+The
+.Sq Cm alloc
+and
+.Sq Cm bmap
+examples have been observed to fire by the maintainer;
+the remaining examples are validated against the source declarations and
+have not all been runtime-executed.
 .Ss A. Allocation activity
 Show attempts, successes, and terminal failures separately.
 .Bd -literal -offset indent

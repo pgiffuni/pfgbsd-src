@@ -318,7 +318,20 @@ group together.
   `make build` (Clang) with `KDTRACE_HOOKS`, then the `KDTRACE_HOOKS`-disabled
   build.
 - **Runtime / probe-registration / firing / argument-value / semantic checks**:
-  NOT run here. The maintainer must run `dtrace -l -P ufs`,
-  `dtrace -lv -P ufs`, and the example scripts on FreeBSD, on a verified UFS
-  test directory, with Soft Updates enabled where relevant. Do not treat probe
-  appearance in `dtrace -l` as proof of firing or correct argument values.
+  - Probe **registration** (`dtrace -l -P ufs`): CONFIRMED by the maintainer.
+    All 18 probes appear with provider `ufs`, module `kernel`, and the correct
+    function and hyphenated runtime names (verified to match the manpage and
+    source declarations exactly).
+  - Argument metadata (`dtrace -lv -P ufs`): CONFIRMED by the maintainer for
+    five probes — `alloc`, `alloc-fail`, `bmap`, `indir-update`, and
+    `inode-update` — matching the declared types.
+  - Example **firing**: the maintainer confirmed the `alloc` and `bmap`
+    examples fired with plausible values; the test directory
+    `/var/tmp/ufs-dtrace-test` is UFS on `/dev/ada1p2`.
+  - Not yet demonstrated: firing/argument values for `alloc-success`,
+    `realloccg-fail`, `inode-alloc-fail`, and `dep-complete`, and the
+    remaining examples (inode activity, Soft Updates dependencies, smoke
+    test). These are validated against source declarations only.
+  - The maintainer must not be assumed to have run every example; do not treat
+    probe appearance in `dtrace -l` as proof of firing or correct argument
+    values for probes not specifically listed above.
