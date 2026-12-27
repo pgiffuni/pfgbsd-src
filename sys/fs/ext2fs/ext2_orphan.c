@@ -180,8 +180,13 @@ ext2_orphan_add(struct inode *ip)
 	EXT2_LOCK(ump);
 	prev = le32toh(fs->e2fs->e3fs_last_orphan);
 	EXT2_UNLOCK(ump);
-	if (prev == ip->i_number)
+	if (prev == ip->i_number) {
+		/* Already the head: the inode is on the chain.  Record
+		 * membership even on a retry path so that release knows
+		 * to walk the chain rather than assuming absence. */
+		ip->i_flag |= IN_ORPHAN_MEMBER;
 		return (0);
+	}
 	if (prev != 0 && !ext2_orphan_valid(fs, prev)) {
 		/*
 		 * Publishing onto a chain we cannot trust would extend
@@ -211,6 +216,8 @@ ext2_orphan_add(struct inode *ip)
 
 	error = ext2_sbupdate(ump, MNT_WAIT);
 	EXT2_CRASH(EXT2_CRASH_AFTER_ORPHAN_ADD);
+	if (error == 0)
+		ip->i_flag |= IN_ORPHAN_MEMBER;
 	SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_add, orphan_add,
 	    ip->i_number, prev, ip->i_number);
 	return (error);
@@ -490,6 +497,15 @@ ext2_orphan_release(struct inode *ip)
 	if (fs->e2fs_ronly)
 		return (0);
 
+	/*
+	 * If the inode is not recorded as a chain member, it is not on the
+	 * on-disk orphan chain.  Skip the chain walk entirely and proceed
+	 * directly to freeing the number.  This avoids walking the chain
+	 * solely to establish absence for inodes that were never added.
+	 */
+	if ((ip->i_flag & IN_ORPHAN_MEMBER) == 0)
+		goto skip_chain_detach;
+
 	EXT2_CRASH(EXT2_CRASH_IN_ORPHAN_TRUNC);
 	error = ext2_truncate(vp, 0, 0, NOCRED, curthread);
 	if (error == ENXIO) {
@@ -596,7 +612,9 @@ ext2_orphan_release(struct inode *ip)
 		    ip->i_number, error, 4);	/* dtime update */
 		return (error);
 	}
+	ip->i_flag &= ~IN_ORPHAN_MEMBER;
 
+skip_chain_detach:
 	/*
 	 * The number may already be free: a stale chain successor
 	 * naming a long-released inode reaches here through the
@@ -727,6 +745,13 @@ ext2_orphan_drain(struct ext2mount *ump, const char *context)
 			ino = next;
 			continue;
 		}
+
+		/*
+		 * Record in-core membership before releasing: the drain is
+		 * reconstructing the on-disk chain in memory, and release
+		 * requires the flag to proceed with the chain walk.
+		 */
+		ip->i_flag |= IN_ORPHAN_MEMBER;
 
 		error = ext2_orphan_release(ip);
 		vput(vp);

@@ -171,6 +171,7 @@ struct inode {
 #define	IN_E4EXTENTS	0x020000
 #define	IN_ORPHAN_UNLINK	0x040000
 #define	IN_ORPHAN_RELEASED	0x080000	/* orphan_release() completed */
+#define	IN_ORPHAN_MEMBER	0x100000	/* inode is on the on-disk orphan chain */
 
 #define i_devvp i_ump->um_devvp
 
