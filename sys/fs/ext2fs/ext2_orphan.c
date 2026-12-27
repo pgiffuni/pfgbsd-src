@@ -273,10 +273,12 @@ ext2_orphan_unlink(struct inode *ip, uint32_t next)
 	/*
 	 * Guard against recursive entry via vput_final() -> ext2_inactive()
 	 * -> ext2_orphan_release() -> ext2_orphan_unlink().  The orphan list
-	 * unlink must not be re-entered for the same inode.
+	 * unlink must not be re-entered for the same inode.  An in-progress
+	 * unlink is not a successful detach; report busy so the release
+	 * caller retains the inode and retries.
 	 */
 	if (ip->i_flag & IN_ORPHAN_UNLINK)
-		return (0);
+		return (EBUSY);
 	ip->i_flag |= IN_ORPHAN_UNLINK;
 
 	EXT2_LOCK(ump);
@@ -325,10 +327,12 @@ ext2_orphan_unlink(struct inode *ip, uint32_t next)
 		return (error);
 	}
 	/*
-	 * Mark the vnode as being processed to suppress recursive
-	 * orphan cleanup via ext2_inactive().
+	 * Do NOT mark the predecessor vnode with IN_ORPHAN_UNLINK.
+	 * That flag belongs only to the inode being detached.  Marking
+	 * predecessors would cause ext2_inactive() to skip their release,
+	 * stranding them on the chain forever.  Recursion prevention is
+	 * provided by the guard on the target inode (ip) above.
 	 */
-	VTOI(pvp)->i_flag |= IN_ORPHAN_UNLINK;
 	pip = VTOI(pvp);
 
 	error = ENOENT;
@@ -376,18 +380,16 @@ ext2_orphan_unlink(struct inode *ip, uint32_t next)
 		if (error)
 			break;
 		/*
-		 * Mark the vnode as being processed to suppress recursive
-		 * orphan cleanup via ext2_inactive().
+		 * Do NOT mark the predecessor vnode with IN_ORPHAN_UNLINK.
+		 * That flag belongs only to the inode being detached.
 		 */
-		VTOI(pvp)->i_flag |= IN_ORPHAN_UNLINK;
 		pip = VTOI(pvp);
 	}
 	if (pvp != NULL) {
 		/*
-		 * The IN_ORPHAN_UNLINK flag on the final traversal vnode must
-		 * remain set when we call vput().  ext2_inactive() will see
-		 * the flag, suppress recursive orphan cleanup, and clear it
-		 * before returning.  Do NOT clear it here.
+		 * Release the final traversal vnode.  No predecessor carries
+		 * IN_ORPHAN_UNLINK; only the target inode (ip) does, and it
+		 * is cleared below.
 		 */
 		vput(pvp);
 	}
