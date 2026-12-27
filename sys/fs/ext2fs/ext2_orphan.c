@@ -49,7 +49,8 @@
 
 #include <sys/param.h>
 #include <sys/systm.h>
-#include <sys/kernel.h>
+#include <sys/lock.h>
+#include <sys/sx.h>
 #include <sys/mount.h>
 #include <sys/proc.h>
 #include <sys/sdt.h>
@@ -178,7 +179,7 @@ ext2_orphan_add(struct inode *ip)
 		return (0);
 
 	EXT2_CRASH(EXT2_CRASH_IN_ORPHAN_ADD);
-	sx_lock(&ump->um_osx);
+	sx_xlock(&ump->um_osx);
 	EXT2_LOCK(ump);
 	prev = le32toh(fs->e2fs->e3fs_last_orphan);
 	EXT2_UNLOCK(ump);
@@ -301,7 +302,7 @@ ext2_orphan_unlink(struct inode *ip, uint32_t next)
 		return (EBUSY);
 	ip->i_flag |= IN_ORPHAN_UNLINK;
 
-	sx_lock(&ump->um_osx);
+	sx_xlock(&ump->um_osx);
 	EXT2_LOCK(ump);
 	cur = le32toh(fs->e2fs->e3fs_last_orphan);
 	EXT2_UNLOCK(ump);
@@ -398,7 +399,7 @@ ext2_orphan_unlink(struct inode *ip, uint32_t next)
 			 * points to our target: another thread may have
 			 * changed the chain while we walked without the lock.
 			 */
-			sx_lock(&ump->um_osx);
+			sx_xlock(&ump->um_osx);
 			if (pip->i_dtime != ip->i_number) {
 				/*
 				 * The chain no longer references this inode
