@@ -90,8 +90,11 @@ SDT_PROVIDER_DECLARE(ext2fs);
  *  orphan_release_failed: inode, error, stage (1=truncate,
  *                  2=slot update, 3=chain unlink, 4=dtime update,
  *                  5=bitmap free)
- *  orphan_drain_stop: stopping inode, error (-1 if a release
- *                  failed, else 0), reason (2=stopped early)
+ *  orphan_drain_stop: stopping inode, reason, error, stage.
+ *                  Reasons: 1=range, 2=busy, 3=unreadable,
+ *                  4=self-link, 5=bad successor, 6=release failed.
+ *                  Error is the associated errno (0 if none).
+ *                  Stage is 2 (stopped before reaching chain end).
  *
  *  These are completed-operation events, not start events.  Note
  *  the distinct lifecycle transitions they track: detach from the
@@ -104,14 +107,16 @@ SDT_PROVIDER_DECLARE(ext2fs);
  */
 SDT_PROBE_DEFINE3(ext2fs, ext2fs, ext2_orphan_add, orphan_add,
     "ino_t", "uint32_t", "uint32_t");
+SDT_PROBE_DEFINE3(ext2fs, ext2fs, ext2_orphan_add, orphan_add_failed,
+    "ino_t", "uint32_t", "int");
 SDT_PROBE_DEFINE3(ext2fs, ext2fs, ext2_orphan_unlink, orphan_unlink,
     "ino_t", "uint32_t", "uint32_t");
 SDT_PROBE_DEFINE3(ext2fs, ext2fs, ext2_orphan_release, orphan_release,
     "ino_t", "uint32_t", "uint16_t");
 SDT_PROBE_DEFINE3(ext2fs, ext2fs, ext2_orphan_release, orphan_release_failed,
     "ino_t", "int", "uint32_t");
-SDT_PROBE_DEFINE3(ext2fs, ext2fs, ext2_orphan_drain, orphan_drain_stop,
-    "ino_t", "int", "uint32_t");
+SDT_PROBE_DEFINE4(ext2fs, ext2fs, ext2_orphan_drain, orphan_drain_stop,
+    "ino_t", "int", "int", "int");
 
 /*
  * Hard ceiling on the number of entries walked before a chain is declared
@@ -119,6 +124,19 @@ SDT_PROBE_DEFINE3(ext2fs, ext2fs, ext2_orphan_drain, orphan_drain_stop,
  * anything at or above this is a symptom rather than a filesystem state.
  */
 #define	EXT2_ORPHAN_WALK_MAX	1048576
+
+/*
+ * Orphan drain stop reasons for the orphan_drain_stop SDT probe.
+ * These describe why the drain walk stopped before reaching the end
+ * of the chain (ino == 0).  Normal completion is not probed.
+ */
+#define	EORPHAN_STOP_DONE	0	/* not used; normal completion */
+#define	EORPHAN_STOP_RANGE	1	/* inode number out of range */
+#define	EORPHAN_STOP_BUSY	2	/* vnode busy (VFS_VGET EBUSY) */
+#define	EORPHAN_STOP_UNREADABLE	3	/* vnode inode unreadable */
+#define	EORPHAN_STOP_SELF_LINK	4	/* chain self-link (cycle) */
+#define	EORPHAN_STOP_BAD_SUCC	5	/* invalid successor */
+#define	EORPHAN_STOP_RELEASE	6	/* release failed */
 
 static uint64_t ext2_orphan_ninodes(struct m_ext2fs *fs);
 static int ext2_orphan_valid(struct m_ext2fs *fs, uint32_t ino);
@@ -231,8 +249,13 @@ ext2_orphan_add(struct inode *ip)
 	 * still referenced by the persistent chain.
 	 */
 	ip->i_flag |= IN_ORPHAN_MEMBER;
-	SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_add, orphan_add,
-	    ip->i_number, prev, ip->i_number);
+	if (error == 0) {
+		SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_add, orphan_add,
+		    ip->i_number, prev, ip->i_number);
+	} else {
+		SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_add, orphan_add_failed,
+		    ip->i_number, prev, error);
+	}
 	sx_unlock(&ump->um_osx);
 	return (error);
 }
@@ -782,7 +805,7 @@ ext2_orphan_drain(struct ext2mount *ump, const char *context)
 	struct inode *ip;
 	uint64_t bound, n;
 	uint32_t ino, next, head_after;
-	int error, failed;
+	int error, failed, stop_reason, stop_error;
 
 	fs = ump->um_e2fs;
 	mp = ump->um_mountp;
@@ -799,11 +822,15 @@ ext2_orphan_drain(struct ext2mount *ump, const char *context)
 	EXT2_UNLOCK(ump);
 
 	failed = 0;
+	stop_reason = EORPHAN_STOP_DONE;
+	stop_error = 0;
 	for (n = 0; ino != 0 && n < bound; n++) {
 		if (!ext2_orphan_valid(fs, ino)) {
 			printf("ext2fs: %s: orphan inode %u out of range, "
 			    "stopping at entry %ju\n", context, ino,
 			    (uintmax_t)n);
+			stop_reason = EORPHAN_STOP_RANGE;
+			stop_error = 0;
 			break;
 		}
 		/*
@@ -816,12 +843,16 @@ ext2_orphan_drain(struct ext2mount *ump, const char *context)
 			printf("ext2fs: %s: orphan inode %u busy (%d), "
 			    "stopping at entry %ju\n", context, ino, error,
 			    (uintmax_t)n);
+			stop_reason = EORPHAN_STOP_BUSY;
+			stop_error = error;
 			break;
 		}
 		if (error) {
 			printf("ext2fs: %s: orphan inode %u unreadable (%d), "
 			    "stopping at entry %ju\n", context, ino, error,
 			    (uintmax_t)n);
+			stop_reason = EORPHAN_STOP_UNREADABLE;
+			stop_error = error;
 			break;
 		}
 		ip = VTOI(vp);
@@ -832,6 +863,8 @@ ext2_orphan_drain(struct ext2mount *ump, const char *context)
 			    "stopping at entry %ju\n", context, ino,
 			    (uintmax_t)n);
 			vput(vp);
+			stop_reason = EORPHAN_STOP_SELF_LINK;
+			stop_error = 0;
 			break;
 		}
 		if (next != 0 && !ext2_orphan_valid(fs, next)) {
@@ -839,6 +872,8 @@ ext2_orphan_drain(struct ext2mount *ump, const char *context)
 			    "stopping at entry %ju\n", context, ino, next,
 			    (uintmax_t)n);
 			vput(vp);
+			stop_reason = EORPHAN_STOP_BAD_SUCC;
+			stop_error = 0;
 			break;
 		}
 
@@ -884,6 +919,8 @@ ext2_orphan_drain(struct ext2mount *ump, const char *context)
 			    "released (%d), stopping at entry %ju\n",
 			    context, ino, error, (uintmax_t)n);
 			failed = 1;
+			stop_reason = EORPHAN_STOP_RELEASE;
+			stop_error = error;
 			break;
 		}
 		ino = next;
@@ -902,8 +939,8 @@ ext2_orphan_drain(struct ext2mount *ump, const char *context)
 	EXT2_LOCK(ump);
 	head_after = le32toh(fs->e2fs->e3fs_last_orphan);
 	EXT2_UNLOCK(ump);
-	SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_drain, orphan_drain_stop,
-	    ino, failed ? -1 : 0, 2);	/* reason: 2=stopped early */
+	SDT_PROBE4(ext2fs, ext2fs, ext2_orphan_drain, orphan_drain_stop,
+	    ino, stop_reason, stop_error, 2);	/* stage: 2=stopped early */
 	printf("ext2fs: %s: stopped after %ju orphan(s), head %u%s\n",
 	    context, (uintmax_t)n, head_after,
 	    failed ? " (release failed)" : "");
