@@ -779,6 +779,7 @@ ext2_htree_create_index(struct vnode *vp, struct componentname *cnp,
 	struct ext2fs_htree_root *root;
 	struct ext2fs_htree_lookup_info info;
 	uint32_t blksize, dirlen, split_hash;
+	uint32_t csum_size = 0;
 	uint32_t hash_seed[4];
 	uint8_t hash_version;
 	char *buf1 = NULL;
@@ -800,13 +801,16 @@ ext2_htree_create_index(struct vnode *vp, struct componentname *cnp,
 	dotdot = (struct ext2fs_direct_2 *)((char *)&(root->h_dotdot));
 	ep = (struct ext2fs_direct_2 *)((char *)dotdot +
 	    le16toh(dotdot->e2d_reclen));
-	dirlen = (char *)root + blksize - (char *)ep;
+	/* Do not copy the old block's checksum tail with the entries. */
+	if (EXT2_HAS_RO_COMPAT_FEATURE(m_fs, EXT2F_ROCOMPAT_METADATA_CKSUM))
+		csum_size = sizeof(struct ext2fs_direct_tail);
+	dirlen = (char *)root + blksize - csum_size - (char *)ep;
 	memcpy(buf1, ep, dirlen);
 	ep = (struct ext2fs_direct_2 *)buf1;
-	while ((char *)ep < buf1 + dirlen)
+	while ((char *)ep + le16toh(ep->e2d_reclen) < buf1 + dirlen)
 		ep = (struct ext2fs_direct_2 *)
 		    ((char *)ep + le16toh(ep->e2d_reclen));
-	ep->e2d_reclen = htole16(buf1 + blksize - (char *)ep);
+	ep->e2d_reclen = htole16(buf1 + blksize - csum_size - (char *)ep);
 
 	dp->i_flag |= IN_E3INDEX;
 
