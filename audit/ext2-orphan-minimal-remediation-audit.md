@@ -1,9 +1,10 @@
 # ext2fs Orphan Lifecycle — Minimal Remediation Audit
 
-**Status:** Read-only source audit. No source changes.
+**Status:** Source audit and revised minimal-remediation plan. No kernel source changes.
 **Branch:** `ext2-softupdates`
-**Audited HEAD:** `ddb2e720dbf7a82dd87e8874742f2101049958e9`
-**Scope:** Existing on-disk orphan chain and its add, unlink, release, inactive, reclaim, and unmount paths. This is not a proposal to replace the chain.
+**Audited source baseline:** `ddb2e720dbf7a82dd87e8874742f2101049958e9`
+**Plan revision:** incorporates external review findings on stale recursion flags, orphan membership, tail inode decoding, and `EBUSY` progress.
+**Scope:** Existing on-disk orphan chain and its add, unlink, release, inactive, reclaim, and unmount paths. This is not yet a proposal to replace the chain.
 
 ## 1. Direction
 
@@ -52,7 +53,9 @@ There are two additional error-classification problems:
 - The recursion guard returns success when `IN_ORPHAN_UNLINK` is already set (`278-280`). The release caller interprets success as permission to continue clearing the inode and freeing its number. The guard must not make an uncompleted detach look successful.
 - `ENOENT` is used both for a genuinely empty chain (`286-289`) and for invalid or incomplete traversal outcomes (`307-310`, and the initial `ENOENT` result at `334`). Release treats every `ENOENT` as proof that the inode was never listed (`578-586`). A corrupt or untraversable non-empty chain must not be treated as a successful absence check.
 
-**Minimal direction:** distinguish “chain is empty / complete valid traversal proves absence” from “chain could not be trusted or traversed.” Only the former may permit release to continue without a detach. A recursion/busy condition must be an error, not success.
+**Minimal direction:** distinguish “chain is empty / complete valid traversal proves absence” from “chain could not be trusted or traversed.” Only the former may permit release to continue without a detach. A recursion/busy condition must not be reported as successful detach.
+
+There is a separate lifecycle defect: the walk sets `IN_ORPHAN_UNLINK` on predecessor inodes (`331`, `382`), while `ext2_inactive()` skips release when that flag is present (`ext2_inode.c:647-649`). Changing the guard's return value at `278-280` does not clear flags already left on predecessors and does not prevent those inodes from being silently skipped later. Audit every set/test/clear path and every early return. The recursion-prevention mechanism must not suppress a predecessor's eventual release; the fix must also ensure that an inactive attempt skipped during an active walk is not lost permanently.
 
 ### 2.3 Concurrent non-head unlink needs revalidation
 
@@ -63,6 +66,8 @@ A concrete race is possible when one unlink removes a predecessor after the othe
 A mount-wide sleepable lock cannot simply be held across this walk: it would be held while acquiring vnode locks, contrary to the vnode-to-mount-lock order used by the callers.
 
 **Minimal direction:** use a short serialized commit with revalidation, not a lock held across `VFS_VGET()`. A small per-mount chain generation (or equivalent retry token) can be sampled before traversal and checked again while holding the serialization lock and the predecessor vnode at the splice point. If it changed, restart the walk. Every successful chain mutation must advance the generation. The precise lock and retry protocol still needs a focused design before implementation.
+
+A generation check does not solve `VFS_VGET(LK_NOWAIT)` returning `EBUSY` for a locked predecessor. The current behavior can still abort release and leave the orphan outstanding. Treat `EBUSY` as a transient inability to inspect that vnode, not as proof of absence or corruption. The proposed first approach is a bounded drop-and-restart of the whole traversal, with no chain lock held while waiting/retrying. Exhaustion must leave the inode allocated and recoverable and must arrange a later retry; it must never be converted to successful unlink. This is a bounded-progress mitigation, not a guarantee under sustained contention.
 
 ### 2.4 Release: zero-mode is written before detach
 
@@ -79,7 +84,9 @@ This creates the zero-mode-on-chain state. A later predecessor walk can encounte
 
 **Promising minimal correction:** after truncation and successful xattr handling, write the emptied inode while retaining its original nonzero mode and its chain link. Detach it. Only after detach succeeds should the code clear the mode and `i_dtime`, write the final slot, and call `ext2_vfree()`.
 
-Crash-state rationale:
+**Important tail exception:** this ordering alone does not make every linked inode reconstructible. For the tail, both `i_nlink` and `i_dtime` can be zero. `ext2_ei2i()` then decodes the inode mode as zero regardless of the nonzero `i_mode` written to disk. Thus the first crash-state row below is not valid for that tail case until inode loading is fixed. Before relying on the reordered release, inspect the raw inode decode and `ext2_vget()` path and add a safe way to distinguish an allocated orphan inode from a genuinely free inode. An inode-bitmap check is a candidate, but it must use the filesystem's allocation synchronization and must not accept a concurrently freed or reused inode as an orphan. Update the recovery table and tests for both non-tail and tail entries.
+
+Crash-state rationale (valid only after the tail-loading correction):
 
 | Interruption point | Persistent state | Recovery consequence |
 |---|---|---|
@@ -111,15 +118,18 @@ The helper at `ext2_extattr.c:1226-1285` can return errors from reading/validati
 
 The inspected path does not by itself prove a leak: unlike an open, unlinked regular file, the directory is synchronously truncated as part of rmdir. Keep this as a caller/lifetime verification item, not an assumed defect or a reason to add another orphan-list mechanism.
 
-## 3. Minimal remediation sequence
+## 3. Revised minimal remediation sequence
 
-1. **Fix release ordering first.** Keep `i_mode` nonzero until chain detach succeeds. Preserve the existing synchronous inode update and inode-number-free ordering.
-2. **Fix release error handling.** Propagate unsafe xattr errors. Ensure only a proven empty chain or a complete valid traversal proving absence maps to `ENOENT`. A recursion/busy condition must not return success.
-3. **Make add serialization and publication order correct.** Serialize competing adds; persist the inode's successor link before publishing the new head. Define idempotent retry behavior after each write error.
-4. **Make unlink commits retry-safe.** Revalidate the predecessor/head at the splice point and detect a chain mutation that occurred during the unlocked traversal. Do not hold a sleepable chain lock across `VFS_VGET()`.
-5. **Revisit unmount clean-state policy.** If the drain stops with a non-empty chain, do not silently mark the filesystem clean without a deliberate, verified recovery policy.
+Implement and validate these stages in order. Do not combine them into one large change; each stage has a correctness gate.
 
-No new in-core orphan list or generic transaction manager is proposed.
+1. **Fix the `IN_ORPHAN_UNLINK` lifecycle and recursion handling.** Audit all predecessor flag set/test/clear paths and error exits. A stale predecessor flag must not make `ext2_inactive()` skip release indefinitely. Prevent recursive unlink without treating an in-progress unlink as successful detach. Verify that an inactive attempt deferred during traversal has a guaranteed retry path.
+2. **Add explicit in-core orphan membership.** Introduce a minimal per-inode membership flag (not a list or entry object). Set it when an inode is successfully added to the persistent chain; reconstruct/set it for each successfully traversed member during mount-time drain; clear it only after successful detach. An inode not marked as a member must not walk the chain during release. Define how add failures and ambiguous writes reconcile the flag with the in-memory and on-disk head; do not publish membership prematurely. Verify that the flag is initialized correctly for newly allocated/reused inodes and cannot survive inode reuse.
+3. **Fix tail inode loading, then reorder release.** Correct the `i_nlink == 0 && i_dtime == 0` tail case so an allocated orphan can be reconstructed, using a synchronized allocation-state test or another source-proven discriminator. Then retain nonzero `i_mode` until detach succeeds, clear mode/link metadata only afterward, and free the inode number last. Rebuild the crash-state table for head, non-head, and tail cases.
+4. **Serialize add and unlink, with failure-aware publication.** Serialize competing chain mutations. Persist an inode's successor link before publishing the new head. Make head and predecessor splice updates retry-safe, and distinguish definite failure from ambiguous synchronous-write outcomes. Do not blindly roll back in-memory state when a write may have reached disk.
+5. **Handle `EBUSY` with bounded drop-and-restart.** On a busy predecessor, release all vnode/chain locks, restart traversal from the head, and bound retries. Revalidate the generation/chain state at the splice point. Retry exhaustion must leave the target allocated and recoverable and must lead to a later retry, never false success. Measure whether this remains viable under stress; if `(16)` messages persist after membership filtering and bounded retries, stop and reassess the predecessor-walk design rather than expanding retry counts indefinitely.
+6. **Revisit unmount clean-state policy.** If drain stops with a non-empty chain, do not silently mark the filesystem clean without a deliberate, verified recovery policy.
+
+No in-core TAILQ, stored vnode pointers, vnode holds, or generic transaction manager is proposed by this minimal plan. The membership flag is only a per-inode indication that the existing on-disk chain contains that inode.
 
 ## 4. Explicit non-goals
 
@@ -132,14 +142,19 @@ No new in-core orphan list or generic transaction manager is proposed.
 ## 5. Validation required after implementation
 
 Static review must cover:
+- every `IN_ORPHAN_UNLINK` set/test/clear and all predecessor-walk exits; prove no stale flag can permanently suppress inactive release;
+- membership flag initialization, add publication, drain reconstruction, successful detach clearing, inode reuse, and failure/ambiguous-write paths;
 - concurrent additions;
-- head and non-head detach;
+- head, non-head, and tail detach, including the tail with both `i_nlink == 0` and `i_dtime == 0`;
+- raw inode decode and `ext2_vget()` behavior for allocated versus free zero-link/zero-dtime inodes;
 - concurrent detach of adjacent entries;
-- failed inode write, failed superblock write, and failed predecessor write;
+- failed inode write, failed superblock write, failed predecessor write, and xattr helper partial-completion errors;
+- `VFS_VGET(LK_NOWAIT)` returning `EBUSY`, bounded restart, retry exhaustion, and later retry;
 - retry after each partial release stage;
-- a zero-link inode that was never added to the chain;
+- ordinary zero-link files and `rmdir` targets that were never added to the chain (they must not perform a chain walk solely to establish absence);
+- `rm a; rm b` as a focused consecutive-deletion regression test;
 - rmdir and rename-over-directory;
 - reclaim after inactive failure;
 - unmount with an orphan that cannot be released.
 
-Runtime validation remains a separate phase on FreeBSD with DIAGNOSTIC and witness enabled. This audit makes no build or runtime claim.
+Runtime validation remains a separate phase on FreeBSD with DIAGNOSTIC and witness enabled. Add an `ext2fs.sh` run with `df -i` logging before/after each test and after cleanup, alongside block-space (`df`) logging. Exercise the focused `rm a; rm b` case and the relevant ext2fs stress tests under concurrent activity. Record inode and block counts so inode leaks are visible even when block counts look normal. Static review alone is not acceptance. This audit makes no build or runtime claim.
