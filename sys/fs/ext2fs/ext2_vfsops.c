@@ -1323,6 +1323,22 @@ ext2_vget(struct mount *mp, ino_t ino, int flags, struct vnode **vpp)
 		*vpp = NULL;
 		return (error);
 	}
+	/*
+	 * Tail orphan inodes have i_nlink == 0 && i_dtime == 0 on disk, but
+	 * ext2_ei2i() decodes their mode as zero, making them look like free
+	 * inodes.  Check the allocation bitmap to distinguish an allocated
+	 * orphan tail from a genuinely free inode; if allocated, restore the
+	 * on-disk mode so the inode is reconstructible via VFS_VGET().
+	 */
+	if (ip->i_mode == 0 && ip->i_nlink == 0 && ip->i_dtime == 0) {
+		int allocated = ext2_inode_bitmap_allocated_ino(mp, ino);
+		if (allocated > 0) {
+			struct ext2fs_dinode *ei_disk =
+			    (struct ext2fs_dinode *)((char *)bp->b_data +
+			    EXT2_INODE_SIZE(fs) * ino_to_fsbo(fs, ino));
+			ip->i_mode = le16toh(ei_disk->e2di_mode);
+		}
+	}
 	ip->i_block_group = ino_to_cg(fs, ino);
 	ip->i_next_alloc_block = 0;
 	ip->i_next_alloc_goal = 0;

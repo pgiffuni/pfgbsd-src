@@ -566,53 +566,56 @@ ext2_orphan_release(struct inode *ip)
 	 */
 	if (mode == 0)
 		mode = VTTOIF(vp->v_type);
-	ip->i_mode = 0;
-	ip->i_flag |= IN_CHANGE | IN_UPDATE;
 
-	/*
-	 * The emptied inode must reach the disk before its number is
-	 * returned to the allocator.  The other order lets a crash hand
-	 * the number to a new inode while the old slot still describes
-	 * blocks that have already been freed.
-	 *
-	 * i_dtime is deliberately left alone for now, so that the inode is
-	 * still recognisable as the list entry until it is detached.
-	 */
-	error = ext2_update(vp, 1);
-	if (error) {
-		SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_release, orphan_release_failed,
-		    ip->i_number, error, 2);	/* slot update */
-		return (error);
-	}
+	if ((ip->i_flag & IN_ORPHAN_MEMBER) != 0) {
+		/*
+		 * Chain member: write the emptied inode with its original
+		 * nonzero mode and chain link intact, so it remains
+		 * reconstructible while still on the chain.  Detach first,
+		 * then clear mode and i_dtime.  A crash before detach
+		 * leaves a listed, allocated, nonzero-mode inode that
+		 * ordinary orphan recovery can obtain.
+		 */
+		ip->i_flag |= IN_CHANGE | IN_UPDATE;
+		error = ext2_update(vp, 1);
+		if (error) {
+			SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_release,
+			    orphan_release_failed, ip->i_number, error, 2);
+			return (error);
+		}
 
-	/*
-	 * Detach before clearing i_dtime.  Clearing it first would, on a
-	 * crash, leave the head pointing at an inode whose successor has
-	 * just become zero, stranding every orphan behind it.  Detaching
-	 * first means an interruption leaves this inode listed but already
-	 * empty, which the next pass reclaims without freeing anything
-	 * twice.
-	 *
-	 * ENOENT means the inode was not on the list at all, which is the
-	 * normal case for an unlinked-but-never-orphaned inode.
-	 */
-	error = ext2_orphan_unlink(ip, next);
-	EXT2_CRASH(EXT2_CRASH_IN_ORPHAN_REMOVE);
-	if (error != 0 && error != ENOENT) {
-		SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_release, orphan_release_failed,
-		    ip->i_number, error, 3);	/* chain unlink */
-		return (error);
-	}
+		error = ext2_orphan_unlink(ip, next);
+		EXT2_CRASH(EXT2_CRASH_IN_ORPHAN_REMOVE);
+		if (error != 0 && error != ENOENT) {
+			SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_release,
+			    orphan_release_failed, ip->i_number, error, 3);
+			return (error);
+		}
 
-	ip->i_dtime = 0;
-	ip->i_flag |= IN_CHANGE;
-	error = ext2_update(vp, 1);
-	if (error) {
-		SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_release, orphan_release_failed,
-		    ip->i_number, error, 4);	/* dtime update */
-		return (error);
+		ip->i_mode = 0;
+		ip->i_dtime = 0;
+		ip->i_flag |= IN_CHANGE | IN_UPDATE;
+		error = ext2_update(vp, 1);
+		if (error) {
+			SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_release,
+			    orphan_release_failed, ip->i_number, error, 4);
+			return (error);
+		}
+		ip->i_flag &= ~IN_ORPHAN_MEMBER;
+	} else {
+		/*
+		 * Not a chain member: nothing to detach.  Zero the mode
+		 * and write the emptied inode once.
+		 */
+		ip->i_mode = 0;
+		ip->i_flag |= IN_CHANGE | IN_UPDATE;
+		error = ext2_update(vp, 1);
+		if (error) {
+			SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_release,
+			    orphan_release_failed, ip->i_number, error, 2);
+			return (error);
+		}
 	}
-	ip->i_flag &= ~IN_ORPHAN_MEMBER;
 
 skip_chain_detach:
 	/*
