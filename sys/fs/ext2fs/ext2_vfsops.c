@@ -1007,7 +1007,7 @@ ext2_unmount(struct mount *mp, int mntflags)
 	struct ext2mount *ump;
 	struct m_ext2fs *fs;
 	struct csum *sump;
-	int error, flags, i, ronly;
+	int error, flags, i, ronly, orphan_chain_dirty;
 
 	flags = 0;
 	if (mntflags & MNT_FORCE) {
@@ -1045,12 +1045,26 @@ ext2_unmount(struct mount *mp, int mntflags)
 	}
 	if ((error = ext2_flushfiles(mp, flags, curthread)) != 0)
 		return (error);
+
+	/*
+	 * If the orphan chain is not empty after drain and flushfiles,
+	 * allocated inodes remain referenced by the chain.  Do not mark
+	 * the filesystem clean: fsck will reconcile on the next mount.
+	 * Zero-mode tails and unreleasable entries remain listed and
+	 * are deliberately left for fsck.
+	 */
+	EXT2_LOCK(ump);
+	orphan_chain_dirty = (le32toh(fs->e2fs->e3fs_last_orphan) != 0);
+	EXT2_UNLOCK(ump);
 	if (ronly == 0 && ext2_cgupdate(ump, MNT_WAIT) == 0) {
-		if (fs->e2fs_wasvalid)
+		if (fs->e2fs_wasvalid && !orphan_chain_dirty)
 			fs->e2fs->e2fs_state =
 			    htole16(le16toh(fs->e2fs->e2fs_state) | E2FS_ISCLEAN);
 		ext2_sbupdate(ump, MNT_WAIT);
 	}
+	if (orphan_chain_dirty)
+		printf("ext2fs: %s: orphan chain not empty at unmount; "
+		    "filesystem not marked clean\n", fs->e2fs_fsmnt);
 
 	ext2_softdep_unmount(ump);
 	g_vfs_mount_close(ump->um_odevvp, ump->um_cp);
