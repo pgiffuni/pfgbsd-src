@@ -323,13 +323,15 @@ ext2_orphan_unlink(struct inode *ip, uint32_t next)
 		 * and no inode has to be searched.  Save the old head so it
 		 * can be restored if the superblock write fails with an
 		 * ambiguous result (head may or may not have reached disk).
+		 * Keep um_osx held through the rollback so another chain
+		 * mutation cannot update the head between our restore and
+		 * lock release.
 		 */
 		EXT2_LOCK(ump);
 		fs->e2fs->e3fs_last_orphan = htole32(next);
 		EXT2_UNLOCK(ump);
 		ip->i_flag &= ~IN_ORPHAN_UNLINK;
 		error = ext2_sbupdate(ump, MNT_WAIT);
-		sx_unlock(&ump->um_osx);
 		if (error != 0) {
 			/*
 			 * Restore the in-memory head so a retry can find
@@ -342,8 +344,8 @@ ext2_orphan_unlink(struct inode *ip, uint32_t next)
 			fs->e2fs->e3fs_last_orphan = htole32(cur);
 			EXT2_UNLOCK(ump);
 			ip->i_flag |= IN_ORPHAN_UNLINK;
-			return (error);
 		}
+		sx_unlock(&ump->um_osx);
 		if (error == 0)
 			SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_unlink, orphan_unlink,
 			    ip->i_number, next, 0);
@@ -416,7 +418,6 @@ ext2_orphan_unlink(struct inode *ip, uint32_t next)
 			pip->i_dtime = next;
 			pip->i_flag |= IN_CHANGE;
 			error = ext2_update(pvp, 1);
-			sx_unlock(&ump->um_osx);
 			if (error != 0) {
 				/*
 				 * Restore the predecessor's i_dtime so a
@@ -426,8 +427,10 @@ ext2_orphan_unlink(struct inode *ip, uint32_t next)
 				 */
 				pip->i_dtime = ip->i_number;
 				ip->i_flag &= ~IN_ORPHAN_UNLINK;
-				return (error);
 			}
+			sx_unlock(&ump->um_osx);
+			if (error != 0)
+				return (error);
 			if (error == 0)
 				SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_unlink, orphan_unlink,
 				    ip->i_number, nxt, next);
