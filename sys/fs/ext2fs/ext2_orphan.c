@@ -49,6 +49,7 @@
 
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/kernel.h>
 #include <sys/mount.h>
 #include <sys/proc.h>
 #include <sys/sdt.h>
@@ -222,8 +223,13 @@ ext2_orphan_add(struct inode *ip)
 
 	error = ext2_sbupdate(ump, MNT_WAIT);
 	EXT2_CRASH(EXT2_CRASH_AFTER_ORPHAN_ADD);
-	if (error == 0)
-		ip->i_flag |= IN_ORPHAN_MEMBER;
+	/*
+	 * A superblock write error is ambiguous: the new head may already
+	 * have reached disk.  Record membership conservatively so that a
+	 * later release does not skip the chain detach and free a number
+	 * still referenced by the persistent chain.
+	 */
+	ip->i_flag |= IN_ORPHAN_MEMBER;
 	SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_add, orphan_add,
 	    ip->i_number, prev, ip->i_number);
 	sx_unlock(&ump->um_osx);
@@ -311,12 +317,32 @@ ext2_orphan_unlink(struct inode *ip, uint32_t next)
 	 * no inode has to be searched.
 	 */
 	if (cur == ip->i_number) {
+		/*
+		 * If this inode is the head, the superblock holds the linkage
+		 * and no inode has to be searched.  Save the old head so it
+		 * can be restored if the superblock write fails with an
+		 * ambiguous result (head may or may not have reached disk).
+		 */
 		EXT2_LOCK(ump);
 		fs->e2fs->e3fs_last_orphan = htole32(next);
 		EXT2_UNLOCK(ump);
 		ip->i_flag &= ~IN_ORPHAN_UNLINK;
 		error = ext2_sbupdate(ump, MNT_WAIT);
 		sx_unlock(&ump->um_osx);
+		if (error != 0) {
+			/*
+			 * Restore the in-memory head so a retry can find
+			 * this inode at the chain head again.  The
+			 * superblock write may or may not have reached
+			 * disk; restoring keeps in-core state consistent
+			 * with a not-yet-published head.
+			 */
+			EXT2_LOCK(ump);
+			fs->e2fs->e3fs_last_orphan = htole32(cur);
+			EXT2_UNLOCK(ump);
+			ip->i_flag |= IN_ORPHAN_UNLINK;
+			return (error);
+		}
 		if (error == 0)
 			SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_unlink, orphan_unlink,
 			    ip->i_number, next, 0);
@@ -367,13 +393,21 @@ ext2_orphan_unlink(struct inode *ip, uint32_t next)
 
 		if (nxt == ip->i_number) {
 			/*
-			 * Re-acquire the chain serialization lock for the splice.
-			 * Re-validate that the predecessor still points to our
-			 * target: another thread may have changed the chain while
-			 * we walked without the lock.
+			 * Re-acquire the chain serialization lock for the
+			 * splice.  Re-validate that the predecessor still
+			 * points to our target: another thread may have
+			 * changed the chain while we walked without the lock.
 			 */
 			sx_lock(&ump->um_osx);
 			if (pip->i_dtime != ip->i_number) {
+				/*
+				 * The chain no longer references this inode
+				 * at this position.  It was either already
+				 * detached by another path or the chain was
+				 * modified out from under us.  ENOENT means
+				 * proven absence from the current chain state;
+				 * release can proceed to free the number.
+				 */
 				sx_unlock(&ump->um_osx);
 				error = ENOENT;
 				break;
@@ -382,6 +416,17 @@ ext2_orphan_unlink(struct inode *ip, uint32_t next)
 			pip->i_flag |= IN_CHANGE;
 			error = ext2_update(pvp, 1);
 			sx_unlock(&ump->um_osx);
+			if (error != 0) {
+				/*
+				 * Restore the predecessor's i_dtime so a
+				 * retry can find our target at this chain
+				 * position.  The superblock/inode write may
+				 * or may not have reached disk.
+				 */
+				pip->i_dtime = ip->i_number;
+				ip->i_flag &= ~IN_ORPHAN_UNLINK;
+				return (error);
+			}
 			if (error == 0)
 				SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_unlink, orphan_unlink,
 				    ip->i_number, nxt, next);
@@ -530,13 +575,14 @@ ext2_orphan_release(struct inode *ip)
 		return (0);
 
 	/*
-	 * If the inode is not recorded as a chain member, it is not on the
-	 * on-disk orphan chain.  Skip the chain walk entirely and proceed
-	 * directly to freeing the number.  This avoids walking the chain
-	 * solely to establish absence for inodes that were never added.
+	 * Every release path performs the same ordering:
+	 * truncate → xattrs → slot write → [chain detach if member] →
+	 * clear mode/dtime → final slot write → ext2_vfree().
+	 *
+	 * The membership flag only determines whether we walk the chain to
+	 * detach.  It must never bypass truncation, xattr release, or
+	 * zeroing the inode slot.
 	 */
-	if ((ip->i_flag & IN_ORPHAN_MEMBER) == 0)
-		goto skip_chain_detach;
 
 	EXT2_CRASH(EXT2_CRASH_IN_ORPHAN_TRUNC);
 	error = ext2_truncate(vp, 0, 0, NOCRED, curthread);
@@ -582,11 +628,29 @@ ext2_orphan_release(struct inode *ip)
 	}
 
 	error = ext2_extattr_free(ip);
-	if (error == ENXIO)
+	if (error == ENXIO) {
+		/*
+		 * The external-attribute block's buffers are gone (dead
+		 * device).  The allocation cannot be freed here, but the
+		 * remaining release steps (slot write, chain detach,
+		 * number free) still proceed so the number is not stranded
+		 * with an incomplete slot.
+		 */
 		printf("ext2fs: %s: inode %ju: cannot free xattr "
 		    "blocks at release (ENXIO, buffers gone); "
 		    "blocks will leak\n", fs->e2fs_fsmnt,
 		    (uintmax_t)ip->i_number);
+	} else if (error) {
+		/*
+		 * A non-ENXIO xattr error leaves the i_facl or external
+		 * allocation in an incomplete or ambiguous state.  Do not
+		 * proceed to detach or free the inode number; retain the
+		 * vnode for retry.
+		 */
+		SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_release,
+		    orphan_release_failed, ip->i_number, error, 1);	/* xattr */
+		return (error);
+	}
 
 	ip->i_rdev = 0;
 	mode = ip->i_mode;
@@ -599,23 +663,25 @@ ext2_orphan_release(struct inode *ip)
 	if (mode == 0)
 		mode = VTTOIF(vp->v_type);
 
-	if ((ip->i_flag & IN_ORPHAN_MEMBER) != 0) {
-		/*
-		 * Chain member: write the emptied inode with its original
-		 * nonzero mode and chain link intact, so it remains
-		 * reconstructible while still on the chain.  Detach first,
-		 * then clear mode and i_dtime.  A crash before detach
-		 * leaves a listed, allocated, nonzero-mode inode that
-		 * ordinary orphan recovery can obtain.
-		 */
-		ip->i_flag |= IN_CHANGE | IN_UPDATE;
-		error = ext2_update(vp, 1);
-		if (error) {
-			SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_release,
-			    orphan_release_failed, ip->i_number, error, 2);
-			return (error);
-		}
+	/*
+	 * Write the emptied inode with its original mode and chain link
+	 * intact before any detach.  For chain members, keeping i_mode
+	 * nonzero until detach succeeds keeps the inode reconstructible
+	 * while it remains on the chain.  Non-members zero mode here.
+	 */
+	ip->i_flag |= IN_CHANGE | IN_UPDATE;
+	error = ext2_update(vp, 1);
+	if (error) {
+		SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_release,
+		    orphan_release_failed, ip->i_number, error, 2);	/* slot update */
+		return (error);
+	}
 
+	/*
+	 * Chain detach: only chain members need it.  Non-members were never
+	 * added to the on-disk chain, so there is nothing to unlink.
+	 */
+	if ((ip->i_flag & IN_ORPHAN_MEMBER) != 0) {
 		error = ext2_orphan_unlink(ip, next);
 		EXT2_CRASH(EXT2_CRASH_IN_ORPHAN_REMOVE);
 		/*
@@ -648,20 +714,21 @@ ext2_orphan_release(struct inode *ip)
 		ip->i_flag &= ~IN_ORPHAN_MEMBER;
 	} else {
 		/*
-		 * Not a chain member: nothing to detach.  Zero the mode
-		 * and write the emptied inode once.
+		 * Not a chain member: zero mode and i_dtime now.  No chain
+		 * walk is needed, but the slot must still be written so
+		 * the inode is cleanly emptied before its number is freed.
 		 */
 		ip->i_mode = 0;
+		ip->i_dtime = 0;
 		ip->i_flag |= IN_CHANGE | IN_UPDATE;
 		error = ext2_update(vp, 1);
 		if (error) {
 			SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_release,
-			    orphan_release_failed, ip->i_number, error, 2);
+			    orphan_release_failed, ip->i_number, error, 4);
 			return (error);
 		}
 	}
 
-skip_chain_detach:
 	/*
 	 * The number may already be free: a stale chain successor
 	 * naming a long-released inode reaches here through the
