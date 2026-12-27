@@ -618,6 +618,18 @@ ext2_orphan_release(struct inode *ip)
 
 		error = ext2_orphan_unlink(ip, next);
 		EXT2_CRASH(EXT2_CRASH_IN_ORPHAN_REMOVE);
+		/*
+		 * Bounded retry on EBUSY: a predecessor vnode may be
+		 * momentarily locked by another thread.  Release all
+		 * locks (ext2_orphan_unlink() does this on every return)
+		 * and restart the traversal from the head.  Exhaustion
+		 * leaves the inode allocated and the chain intact;
+		 * the caller retains the vnode for a later retry.
+		 */
+		for (int retries = 0; error == EBUSY && retries < 3; retries++) {
+			error = ext2_orphan_unlink(ip, next);
+			EXT2_CRASH(EXT2_CRASH_IN_ORPHAN_REMOVE);
+		}
 		if (error != 0 && error != ENOENT) {
 			SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_release,
 			    orphan_release_failed, ip->i_number, error, 3);
