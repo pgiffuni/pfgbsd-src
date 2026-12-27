@@ -177,6 +177,7 @@ ext2_orphan_add(struct inode *ip)
 		return (0);
 
 	EXT2_CRASH(EXT2_CRASH_IN_ORPHAN_ADD);
+	sx_lock(&ump->um_osx);
 	EXT2_LOCK(ump);
 	prev = le32toh(fs->e2fs->e3fs_last_orphan);
 	EXT2_UNLOCK(ump);
@@ -185,6 +186,7 @@ ext2_orphan_add(struct inode *ip)
 		 * membership even on a retry path so that release knows
 		 * to walk the chain rather than assuming absence. */
 		ip->i_flag |= IN_ORPHAN_MEMBER;
+		sx_unlock(&ump->um_osx);
 		return (0);
 	}
 	if (prev != 0 && !ext2_orphan_valid(fs, prev)) {
@@ -193,14 +195,12 @@ ext2_orphan_add(struct inode *ip)
 		 * garbage.  Leave the filesystem as it is; the inode stays
 		 * allocated, which costs space rather than correctness.
 		 */
+		sx_unlock(&ump->um_osx);
 		return (EINVAL);
 	}
 
-	EXT2_LOCK(ump);
 	ip->i_dtime = prev;
 	ip->i_flag |= IN_CHANGE;
-	fs->e2fs->e3fs_last_orphan = htole32(ip->i_number);
-	EXT2_UNLOCK(ump);
 
 	/*
 	 * The linkage lives in the inode, the head lives in the superblock.
@@ -211,8 +211,14 @@ ext2_orphan_add(struct inode *ip)
 	 * but not yet listed, which fsck reclaims.
 	 */
 	error = ext2_update(ip->i_vnode, 1);
-	if (error)
+	if (error) {
+		sx_unlock(&ump->um_osx);
 		return (error);
+	}
+
+	EXT2_LOCK(ump);
+	fs->e2fs->e3fs_last_orphan = htole32(ip->i_number);
+	EXT2_UNLOCK(ump);
 
 	error = ext2_sbupdate(ump, MNT_WAIT);
 	EXT2_CRASH(EXT2_CRASH_AFTER_ORPHAN_ADD);
@@ -220,6 +226,7 @@ ext2_orphan_add(struct inode *ip)
 		ip->i_flag |= IN_ORPHAN_MEMBER;
 	SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_add, orphan_add,
 	    ip->i_number, prev, ip->i_number);
+	sx_unlock(&ump->um_osx);
 	return (error);
 }
 
@@ -288,11 +295,13 @@ ext2_orphan_unlink(struct inode *ip, uint32_t next)
 		return (EBUSY);
 	ip->i_flag |= IN_ORPHAN_UNLINK;
 
+	sx_lock(&ump->um_osx);
 	EXT2_LOCK(ump);
 	cur = le32toh(fs->e2fs->e3fs_last_orphan);
 	EXT2_UNLOCK(ump);
 
 	if (cur == 0) {
+		sx_unlock(&ump->um_osx);
 		ip->i_flag &= ~IN_ORPHAN_UNLINK;
 		return (ENOENT);
 	}
@@ -307,6 +316,7 @@ ext2_orphan_unlink(struct inode *ip, uint32_t next)
 		EXT2_UNLOCK(ump);
 		ip->i_flag &= ~IN_ORPHAN_UNLINK;
 		error = ext2_sbupdate(ump, MNT_WAIT);
+		sx_unlock(&ump->um_osx);
 		if (error == 0)
 			SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_unlink, orphan_unlink,
 			    ip->i_number, next, 0);
@@ -314,9 +324,18 @@ ext2_orphan_unlink(struct inode *ip, uint32_t next)
 	}
 
 	if (!ext2_orphan_valid(fs, cur)) {
+		sx_unlock(&ump->um_osx);
 		ip->i_flag &= ~IN_ORPHAN_UNLINK;
 		return (ENOENT);
 	}
+
+	/*
+	 * Release the chain serialization lock before walking with
+	 * VFS_VGET(): the walk acquires vnode locks, and holding um_osx
+	 * across vnode acquisition could invert the lock order.  Re-acquire
+	 * it for the splice below.
+	 */
+	sx_unlock(&ump->um_osx);
 
 	/*
 	 * Otherwise some earlier inode names this one, and that inode has
@@ -347,9 +366,22 @@ ext2_orphan_unlink(struct inode *ip, uint32_t next)
 		uint32_t nxt = pip->i_dtime;
 
 		if (nxt == ip->i_number) {
+			/*
+			 * Re-acquire the chain serialization lock for the splice.
+			 * Re-validate that the predecessor still points to our
+			 * target: another thread may have changed the chain while
+			 * we walked without the lock.
+			 */
+			sx_lock(&ump->um_osx);
+			if (pip->i_dtime != ip->i_number) {
+				sx_unlock(&ump->um_osx);
+				error = ENOENT;
+				break;
+			}
 			pip->i_dtime = next;
 			pip->i_flag |= IN_CHANGE;
 			error = ext2_update(pvp, 1);
+			sx_unlock(&ump->um_osx);
 			if (error == 0)
 				SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_unlink, orphan_unlink,
 				    ip->i_number, nxt, next);

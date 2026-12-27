@@ -874,6 +874,7 @@ ext2_mountfs(struct vnode *odevvp, struct mount *mp)
 	ump->um_e2fs->e2fs = malloc(sizeof(struct ext2fs),
 	    M_EXT2MNT, M_WAITOK);
 	mtx_init(EXT2_MTX(ump), "EXT2FS", "EXT2FS Lock", MTX_DEF);
+	sx_init(&ump->um_osx, "EXT2FS orphan sx");
 	bcopy(es, ump->um_e2fs->e2fs, (u_int)sizeof(struct ext2fs));
 	if ((error = ext2_compute_sb_data(devvp, ump->um_e2fs->e2fs, ump->um_e2fs)))
 		goto out;
@@ -985,6 +986,7 @@ out:
 	g_vfs_mount_close(odevvp, cp);
 	if (ump) {
 		ext2_softdep_unmount(ump);
+		sx_destroy(&ump->um_osx);
 		mtx_destroy(EXT2_MTX(ump));
 		free(ump->um_e2fs->e2fs_gd, M_EXT2MNT);
 		free(ump->um_e2fs->e2fs_contigdirs, M_EXT2MNT);

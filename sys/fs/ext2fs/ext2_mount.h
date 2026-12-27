@@ -56,6 +56,7 @@ struct ext2mount {
 	u_long	um_seqinc;			/* inc between seq blocks */
 
 	struct mtx um_lock;			/* Protects ext2mount & fs */
+	struct sx um_osx;			/* Serializes orphan chain mutations */
 
 	struct g_consumer *um_cp;
 	struct bufobj *um_bo;
