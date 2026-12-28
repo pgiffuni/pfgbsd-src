@@ -384,11 +384,11 @@ ext2_orphan_unlink(struct inode *ip, uint32_t next)
 		return (error);
 	}
 	/*
-	 * Do NOT mark the predecessor vnode with IN_ORPHAN_UNLINK.
-	 * That flag belongs only to the inode being detached.  Marking
-	 * predecessors would cause ext2_inactive() to skip their release,
-	 * stranding them on the chain forever.  Recursion prevention is
-	 * provided by the guard on the target inode (ip) above.
+	 * The predecessor is not marked IN_ORPHAN_UNLINK here; marking is
+	 * deferred until immediately before each vput() below.  This keeps
+	 * the flag's lifetime tightly bounded to the reference-drop window
+	 * and prevents ext2_inactive() from re-entering ext2_orphan_unlink()
+	 * when a traversal vnode's last reference is released.
 	 */
 	pip = VTOI(pvp);
 
@@ -443,11 +443,15 @@ ext2_orphan_unlink(struct inode *ip, uint32_t next)
 
 		cur = nxt;
 		/*
-		 * Release current vnode.  The IN_ORPHAN_UNLINK flag on the
-		 * inode prevents ext2_inactive() from recursively invoking
-		 * ext2_orphan_unlink().  ext2_inactive() will clear the flag
-		 * when it checks for it.
+		 * Mark the predecessor with IN_ORPHAN_UNLINK before dropping
+		 * its vnode reference.  If vput() drops the last reference,
+		 * ext2_inactive() sees the flag and skips the orphan release,
+		 * preventing a recursive ext2_orphan_unlink() from the
+		 * traversal cleanup path.  ext2_inactive() clears the flag and
+		 * defers the release; the next inactive (or the mount drain)
+		 * retries it.  No release is lost.
 		 */
+		pip->i_flag |= IN_ORPHAN_UNLINK;
 		vput(pvp);
 		pvp = NULL;
 		/*
@@ -469,18 +473,16 @@ ext2_orphan_unlink(struct inode *ip, uint32_t next)
 		}
 		if (error)
 			break;
-		/*
-		 * Do NOT mark the predecessor vnode with IN_ORPHAN_UNLINK.
-		 * That flag belongs only to the inode being detached.
-		 */
 		pip = VTOI(pvp);
 	}
 	if (pvp != NULL) {
 		/*
-		 * Release the final traversal vnode.  No predecessor carries
-		 * IN_ORPHAN_UNLINK; only the target inode (ip) does, and it
-		 * is cleared below.
+		 * Release the final traversal vnode.  Mark it with
+		 * IN_ORPHAN_UNLINK first so that ext2_inactive() cannot
+		 * recursively invoke ext2_orphan_unlink() if vput()
+		 * drops the last reference.
 		 */
+		pip->i_flag |= IN_ORPHAN_UNLINK;
 		vput(pvp);
 	}
 
