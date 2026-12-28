@@ -939,6 +939,8 @@ ext2_orphan_drain(struct ext2mount *ump, const char *context)
 	EXT2_LOCK(ump);
 	head_after = le32toh(fs->e2fs->e3fs_last_orphan);
 	EXT2_UNLOCK(ump);
+	(void)stop_reason;
+	(void)stop_error;
 	SDT_PROBE4(ext2fs, ext2fs, ext2_orphan_drain, orphan_drain_stop,
 	    ino, stop_reason, stop_error, 2);	/* stage: 2=stopped early */
 	printf("ext2fs: %s: stopped after %ju orphan(s), head %u%s\n",
