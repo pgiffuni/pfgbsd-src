@@ -201,12 +201,16 @@ ext2_indirtrunc(struct inode *ip, daddr_t lbn, daddr_t dbn,
 	    (NINDIR(fs) - (last + 1)) * sizeof(e2fs_daddr_t));
 	if (last == -1)
 		bp->b_flags |= B_INVAL;
-	if (DOINGASYNC(vp)) {
-		ext2_dep_bdwrite(bp);
-	} else {
-		error = ext2_dep_bwrite(bp);
-		if (error)
-			allerror = error;
+	error = ext2_dep_bwrite(bp);
+	if (error) {
+		/*
+		 * Parent indirect-block pointer write failed.  Do not free
+		 * child blocks: durable pointers to them may still exist on
+		 * disk, and freeing them now would cause a duplicate-free
+		 * panic on retry.
+		 */
+		free(copy, M_TEMP);
+		return (error);
 	}
 	bap = copy;
 
@@ -220,8 +224,10 @@ ext2_indirtrunc(struct inode *ip, daddr_t lbn, daddr_t dbn,
 			continue;
 		if (level > SINGLE) {
 			if ((error = ext2_indirtrunc(ip, nlbn,
-			    fsbtodb(fs, nb), (int32_t)-1, level - 1, &blkcount)) != 0)
+			    fsbtodb(fs, nb), (int32_t)-1, level - 1, &blkcount)) != 0) {
 				allerror = error;
+				continue;
+			}
 			blocksreleased += blkcount;
 		}
 		/* TEMP INSTRUMENT: ext2_indirtrunc before blkfree */
@@ -434,13 +440,15 @@ ext2_ind_truncate(struct vnode *vp, off_t length, int flags, struct ucred *cred,
 		if (bn != 0) {
 			error = ext2_indirtrunc(oip, indir_lbn[level],
 			    fsbtodb(fs, bn), lastiblock[level], level, &count);
-			if (error)
+			if (error) {
 				allerror = error;
-			blocksreleased += count;
-			if (lastiblock[level] < 0) {
-				oip->i_ib[level] = 0;
-				ext2_blkfree(oip, bn, fs->e2fs_fsize);
-				blocksreleased += nblocks;
+			} else {
+				blocksreleased += count;
+				if (lastiblock[level] < 0) {
+					oip->i_ib[level] = 0;
+					ext2_blkfree(oip, bn, fs->e2fs_fsize);
+					blocksreleased += nblocks;
+				}
 			}
 		}
 		if (lastiblock[level] >= 0)
