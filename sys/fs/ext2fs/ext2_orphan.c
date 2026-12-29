@@ -580,7 +580,8 @@ ext2_orphan_release(struct inode *ip)
 	/* TEMP INSTRUMENT: ext2_orphan_release entry */
 	if (ext2_instr_can_log()) {
 		ext2_instr_log(ip->i_number);
-		printf("EXT2_INSTR_ORPHAN_RELEASE: ino=%ju v_type=%d i_mode=0x%x i_nlink=%d i_size=%ju i_blocks=%ju i_db[0..3]=0x%x 0x%x 0x%x 0x%x i_flag=0x%x i_dtime=%u IN_ORPHAN_MEMBER=%d IN_ORPHAN_UNLINK=%d IN_ORPHAN_RELEASED=%d\n",
+		printf("EXT2_INSTR_ORPHAN_RELEASE: seq=%ld tid=%d ino=%ju v_type=%d i_mode=0x%x i_nlink=%d i_size=%ju i_blocks=%ju i_db[0..3]=0x%x 0x%x 0x%x 0x%x i_flag=0x%x i_dtime=%u MEMBER=%d UNLINK=%d RELEASED=%d\n",
+		    ext2_instr_next_seq(), ext2_instr_thread(),
 		    (uintmax_t)ip->i_number, vp->v_type, ip->i_mode,
 		    ip->i_nlink, (uintmax_t)ip->i_size,
 		    (uintmax_t)ip->i_blocks,
@@ -610,7 +611,35 @@ ext2_orphan_release(struct inode *ip)
 	 */
 
 	EXT2_CRASH(EXT2_CRASH_IN_ORPHAN_TRUNC);
+	/* TEMP INSTRUMENT: orphan release before truncate */
+	if (ext2_instr_can_log()) {
+		ext2_instr_log(ip->i_number);
+		printf("EXT2_INSTR_ORPHAN_STAGE: seq=%ld tid=%d stage=before_trunc ino=%ju v_type=%d i_mode=0x%x i_nlink=%d i_size=%ju i_blocks=%ju i_db[0..3]=0x%x 0x%x 0x%x 0x%x i_flag=0x%x i_dtime=%u MEMBER=%d UNLINK=%d RELEASED=%d\n",
+		    ext2_instr_next_seq(), ext2_instr_thread(),
+		    (uintmax_t)ip->i_number, vp->v_type, ip->i_mode,
+		    ip->i_nlink, (uintmax_t)ip->i_size,
+		    (uintmax_t)ip->i_blocks,
+		    ip->i_db[0], ip->i_db[1], ip->i_db[2], ip->i_db[3],
+		    ip->i_flag, ip->i_dtime,
+		    (ip->i_flag & IN_ORPHAN_MEMBER) != 0,
+		    (ip->i_flag & IN_ORPHAN_UNLINK) != 0,
+		    (ip->i_flag & IN_ORPHAN_RELEASED) != 0);
+	}
 	error = ext2_truncate(vp, 0, 0, NOCRED, curthread);
+	/* TEMP INSTRUMENT: orphan release after truncate */
+	if (ext2_instr_can_log()) {
+		ext2_instr_log(ip->i_number);
+		printf("EXT2_INSTR_ORPHAN_STAGE: seq=%ld tid=%d stage=after_trunc ino=%ju v_type=%d i_mode=0x%x i_nlink=%d i_size=%ju i_blocks=%ju i_db[0..3]=0x%x 0x%x 0x%x 0x%x i_flag=0x%x i_dtime=%u trunc_err=%d\n",
+		    ext2_instr_next_seq(), ext2_instr_thread(),
+		    (uintmax_t)ip->i_number, vp->v_type, ip->i_mode,
+		    ip->i_nlink, (uintmax_t)ip->i_size,
+		    (uintmax_t)ip->i_blocks,
+		    ip->i_db[0], ip->i_db[1], ip->i_db[2], ip->i_db[3],
+		    ip->i_flag, ip->i_dtime, error);
+		if (ip->i_blocks == 0 &&
+		    (ip->i_db[1] != 0 || ip->i_db[2] != 0))
+			ext2_instr_watch_add(ip->i_number);
+	}
 	if (error == ENXIO) {
 		/*
 		 * The vnode's buffers are already invalidated (dead
@@ -707,8 +736,32 @@ ext2_orphan_release(struct inode *ip)
 	 * added to the on-disk chain, so there is nothing to unlink.
 	 */
 	if ((ip->i_flag & IN_ORPHAN_MEMBER) != 0) {
+		/* TEMP INSTRUMENT: orphan release before chain detach */
+		if (ext2_instr_can_log()) {
+			ext2_instr_log(ip->i_number);
+			printf("EXT2_INSTR_ORPHAN_STAGE: seq=%ld tid=%d stage=before_detach ino=%ju next=%u chain_head=%u i_flag=0x%x MEMBER=%d UNLINK=%d RELEASED=%d\n",
+			    ext2_instr_next_seq(), ext2_instr_thread(),
+			    (uintmax_t)ip->i_number, next,
+			    (uint32_t)le32toh(fs->e2fs->e3fs_last_orphan),
+			    ip->i_flag,
+			    (ip->i_flag & IN_ORPHAN_MEMBER) != 0,
+			    (ip->i_flag & IN_ORPHAN_UNLINK) != 0,
+			    (ip->i_flag & IN_ORPHAN_RELEASED) != 0);
+		}
 		error = ext2_orphan_unlink(ip, next);
 		EXT2_CRASH(EXT2_CRASH_IN_ORPHAN_REMOVE);
+		/* TEMP INSTRUMENT: orphan release after chain detach */
+		if (ext2_instr_can_log()) {
+			ext2_instr_log(ip->i_number);
+			printf("EXT2_INSTR_ORPHAN_STAGE: seq=%ld tid=%d stage=after_detach ino=%ju error=%d chain_head=%u i_flag=0x%x MEMBER=%d UNLINK=%d RELEASED=%d\n",
+			    ext2_instr_next_seq(), ext2_instr_thread(),
+			    (uintmax_t)ip->i_number, error,
+			    (uint32_t)le32toh(fs->e2fs->e3fs_last_orphan),
+			    ip->i_flag,
+			    (ip->i_flag & IN_ORPHAN_MEMBER) != 0,
+			    (ip->i_flag & IN_ORPHAN_UNLINK) != 0,
+			    (ip->i_flag & IN_ORPHAN_RELEASED) != 0);
+		}
 		/*
 		 * Bounded retry on EBUSY: a predecessor vnode may be
 		 * momentarily locked by another thread.  Release all
@@ -764,7 +817,24 @@ ext2_orphan_release(struct inode *ip)
 	 * release.  Any other error (unreadable bitmap) fails the
 	 * release so the caller retains and retries.
 	 */
+	/* TEMP INSTRUMENT: orphan release before inode number free */
+	if (ext2_instr_can_log()) {
+		ext2_instr_log(ip->i_number);
+		printf("EXT2_INSTR_ORPHAN_STAGE: seq=%ld tid=%d stage=before_vfree ino=%ju mode=0x%x nlink=%d i_flag=0x%x MEMBER=%d UNLINK=%d RELEASED=%d\n",
+		    ext2_instr_next_seq(), ext2_instr_thread(),
+		    (uintmax_t)ip->i_number, mode, ip->i_nlink, ip->i_flag,
+		    (ip->i_flag & IN_ORPHAN_MEMBER) != 0,
+		    (ip->i_flag & IN_ORPHAN_UNLINK) != 0,
+		    (ip->i_flag & IN_ORPHAN_RELEASED) != 0);
+	}
 	error = ext2_vfree(vp, ip->i_number, mode);
+	/* TEMP INSTRUMENT: orphan release exit */
+	if (ext2_instr_can_log()) {
+		ext2_instr_log(ip->i_number);
+		printf("EXT2_INSTR_ORPHAN_EXIT: seq=%ld tid=%d ino=%ju error=%d error_is_enoent=%d\n",
+		    ext2_instr_next_seq(), ext2_instr_thread(),
+		    (uintmax_t)ip->i_number, error, (error == ENOENT));
+	}
 	if (error != 0 && error != ENOENT) {
 		SDT_PROBE3(ext2fs, ext2fs, ext2_orphan_release, orphan_release_failed,
 		    ip->i_number, error, 5);	/* bitmap free */

@@ -199,6 +199,7 @@ VFS_VOP_VECTOR_REGISTER(ext2_fifoops);
 
 /* TEMP INSTRUMENT: shared tracing state for duplicate-block-free investigation */
 int ext2_instr_event_count;
+long ext2_instr_seq;
 ino_t ext2_instr_watch_inos[EXT2_INSTR_WATCH_MAX];
 
 /*

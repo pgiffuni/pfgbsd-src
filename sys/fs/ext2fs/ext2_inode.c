@@ -224,6 +224,16 @@ ext2_indirtrunc(struct inode *ip, daddr_t lbn, daddr_t dbn,
 				allerror = error;
 			blocksreleased += blkcount;
 		}
+		/* TEMP INSTRUMENT: ext2_indirtrunc before blkfree */
+		if (ext2_instr_can_log() &&
+		    (ext2_instr_is_watched(ip->i_number) || nb == 0x6572)) {
+			ext2_instr_log(ip->i_number);
+			printf("EXT2_INSTR_BLKFREE: seq=%ld tid=%d ino=%ju src=ib[%d] bn=%ju bsize=%d ptr_cleared=0\n",
+			    ext2_instr_next_seq(), ext2_instr_thread(),
+			    (uintmax_t)ip->i_number, i, (uintmax_t)nb, fs->e2fs_bsize);
+			if (nb == 0x6572)
+				ext2_instr_watch_add(ip->i_number);
+		}
 		ext2_blkfree(ip, nb, fs->e2fs_bsize);
 		blocksreleased += nblocks;
 	}
@@ -282,7 +292,8 @@ ext2_ind_truncate(struct vnode *vp, off_t length, int flags, struct ucred *cred,
 	if (ext2_instr_can_log() &&
 	    (ext2_instr_is_watched(oip->i_number) || oip->i_nlink == 0)) {
 		ext2_instr_log(oip->i_number);
-		printf("EXT2_INSTR_INDTRUNC: ino=%ju v_type=%d i_mode=0x%x i_nlink=%d i_size=%ju i_length=%ju i_blocks=%ju i_db[0..11]=0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x i_flag=0x%x\n",
+		printf("EXT2_INSTR_INDTRUNC: seq=%ld tid=%d ino=%ju v_type=%d i_mode=0x%x i_nlink=%d i_size=%ju i_length=%ju i_blocks=%ju i_db[0..11]=0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x i_flag=0x%x\n",
+		    ext2_instr_next_seq(), ext2_instr_thread(),
 		    (uintmax_t)oip->i_number, vp->v_type, oip->i_mode,
 		    oip->i_nlink, (uintmax_t)oip->i_size, (uintmax_t)length,
 		    (uintmax_t)oip->i_blocks,
@@ -448,10 +459,14 @@ ext2_ind_truncate(struct vnode *vp, off_t length, int flags, struct ucred *cred,
 		oip->i_db[i] = 0;
 		bsize = blksize(fs, oip, i);
 		/* TEMP INSTRUMENT: ext2_ind_truncate before blkfree */
-		if (ext2_instr_is_watched(oip->i_number)) {
+		if (ext2_instr_can_log() &&
+		    (ext2_instr_is_watched(oip->i_number) || bn == 0x6572)) {
 			ext2_instr_log(oip->i_number);
-			printf("EXT2_INSTR_BLKFREE: ino=%ju i_db_index=%d bn=%ju bsize=%ld\n",
+			printf("EXT2_INSTR_BLKFREE: seq=%ld tid=%d ino=%ju src=db[%d] bn=%ju bsize=%ld ptr_cleared=1\n",
+			    ext2_instr_next_seq(), ext2_instr_thread(),
 			    (uintmax_t)oip->i_number, i, (uintmax_t)bn, bsize);
+			if (bn == 0x6572)
+				ext2_instr_watch_add(oip->i_number);
 		}
 		ext2_blkfree(oip, bn, bsize);
 		blocksreleased += btodb(bsize);
@@ -628,7 +643,8 @@ ext2_truncate(struct vnode *vp, off_t length, int flags, struct ucred *cred,
 	if (ext2_instr_can_log() &&
 	    (ext2_instr_is_watched(ip->i_number) || ip->i_nlink == 0)) {
 		ext2_instr_log(ip->i_number);
-		printf("EXT2_INSTR_TRUNCATE: ino=%ju v_type=%d i_mode=0x%x i_nlink=%d i_size=%ju i_length=%ju i_blocks=%ju i_db[0..3]=0x%x 0x%x 0x%x 0x%x i_flag=0x%x\n",
+		printf("EXT2_INSTR_TRUNCATE: seq=%ld tid=%d ino=%ju v_type=%d i_mode=0x%x i_nlink=%d i_size=%ju i_length=%ju i_blocks=%ju i_db[0..3]=0x%x 0x%x 0x%x 0x%x i_flag=0x%x\n",
+		    ext2_instr_next_seq(), ext2_instr_thread(),
 		    (uintmax_t)ip->i_number, vp->v_type, ip->i_mode,
 		    ip->i_nlink, (uintmax_t)ip->i_size, (uintmax_t)length,
 		    (uintmax_t)ip->i_blocks,

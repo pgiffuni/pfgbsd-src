@@ -1290,7 +1290,8 @@ ext2_vget(struct mount *mp, ino_t ino, int flags, struct vnode **vpp)
 			    (ext2_instr_is_watched(_hip->i_number) ||
 			     _hip->i_nlink == 0)) {
 				ext2_instr_log(_hip->i_number);
-				printf("EXT2_INSTR_VGET_HIT: ino=%ju v_type=%d i_mode=0x%x i_nlink=%d i_size=%ju i_blocks=%ju i_db[0..3]=0x%x 0x%x 0x%x 0x%x i_flag=0x%x i_dtime=%u\n",
+				printf("EXT2_INSTR_VGET_HIT: seq=%ld tid=%d ino=%ju v_type=%d i_mode=0x%x i_nlink=%d i_size=%ju i_blocks=%ju i_db[0..3]=0x%x 0x%x 0x%x 0x%x i_flag=0x%x i_dtime=%u\n",
+				    ext2_instr_next_seq(), ext2_instr_thread(),
 				    (uintmax_t)_hip->i_number, _hvp->v_type, _hip->i_mode,
 				    _hip->i_nlink, (uintmax_t)_hip->i_size,
 				    (uintmax_t)_hip->i_blocks,
@@ -1360,7 +1361,8 @@ ext2_vget(struct mount *mp, ino_t ino, int flags, struct vnode **vpp)
 	if (ext2_instr_can_log() &&
 	    (ext2_instr_is_watched(ip->i_number) || ip->i_nlink == 0)) {
 		ext2_instr_log(ip->i_number);
-		printf("EXT2_INSTR_VGET_DISK: ino=%ju v_type=%d i_mode=0x%x i_nlink=%d i_size=%ju i_blocks=%ju i_db[0..3]=0x%x 0x%x 0x%x 0x%x i_flag=0x%x i_dtime=%u\n",
+		printf("EXT2_INSTR_VGET_DISK: seq=%ld tid=%d ino=%ju v_type=%d i_mode=0x%x i_nlink=%d i_size=%ju i_blocks=%ju i_db[0..3]=0x%x 0x%x 0x%x 0x%x i_flag=0x%x i_dtime=%u\n",
+		    ext2_instr_next_seq(), ext2_instr_thread(),
 		    (uintmax_t)ip->i_number, vp->v_type, ip->i_mode,
 		    ip->i_nlink, (uintmax_t)ip->i_size,
 		    (uintmax_t)ip->i_blocks,
@@ -1406,7 +1408,8 @@ ext2_vget(struct mount *mp, ino_t ino, int flags, struct vnode **vpp)
 		    (ext2_instr_is_watched(ip->i_number) ||
 		     ip->i_nlink == 0)) {
 			ext2_instr_log(ip->i_number);
-			printf("EXT2_INSTR_VGET_PRECLEAR: ino=%ju i_mode=0x%x i_size=%ju i_blocks=%ju i_db[0..3]=0x%x 0x%x 0x%x 0x%x used_blocks=%u\n",
+			printf("EXT2_INSTR_VGET_PRECLEAR: seq=%ld tid=%d ino=%ju i_mode=0x%x i_size=%ju i_blocks=%ju i_db[0..3]=0x%x 0x%x 0x%x 0x%x used_blocks=%u\n",
+			    ext2_instr_next_seq(), ext2_instr_thread(),
 			    (uintmax_t)ip->i_number, ip->i_mode,
 			    (uintmax_t)ip->i_size,
 			    (uintmax_t)ip->i_blocks,
@@ -1423,7 +1426,8 @@ ext2_vget(struct mount *mp, ino_t ino, int flags, struct vnode **vpp)
 		    (ext2_instr_is_watched(ip->i_number) ||
 		     ip->i_nlink == 0)) {
 			ext2_instr_log(ip->i_number);
-			printf("EXT2_INSTR_VGET_POSTCLEAR: ino=%ju i_db[0..3]=0x%x 0x%x 0x%x 0x%x\n",
+			printf("EXT2_INSTR_VGET_POSTCLEAR: seq=%ld tid=%d ino=%ju i_db[0..3]=0x%x 0x%x 0x%x 0x%x\n",
+			    ext2_instr_next_seq(), ext2_instr_thread(),
 			    (uintmax_t)ip->i_number,
 			    ip->i_db[0], ip->i_db[1], ip->i_db[2], ip->i_db[3]);
 		}
@@ -1463,7 +1467,8 @@ ext2_vget(struct mount *mp, ino_t ino, int flags, struct vnode **vpp)
 	if (ext2_instr_can_log() &&
 	    (ext2_instr_is_watched(ip->i_number) || ip->i_nlink == 0)) {
 		ext2_instr_log(ip->i_number);
-		printf("EXT2_INSTR_VGET_VINIT: ino=%ju v_type=%d i_mode=0x%x i_nlink=%d i_size=%ju i_blocks=%ju i_db[0..3]=0x%x 0x%x 0x%x 0x%x i_flag=0x%x\n",
+		printf("EXT2_INSTR_VGET_VINIT: seq=%ld tid=%d ino=%ju v_type=%d i_mode=0x%x i_nlink=%d i_size=%ju i_blocks=%ju i_db[0..3]=0x%x 0x%x 0x%x 0x%x i_flag=0x%x\n",
+		    ext2_instr_next_seq(), ext2_instr_thread(),
 		    (uintmax_t)ip->i_number, vp->v_type, ip->i_mode,
 		    ip->i_nlink, (uintmax_t)ip->i_size,
 		    (uintmax_t)ip->i_blocks,

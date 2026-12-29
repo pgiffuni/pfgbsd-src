@@ -450,7 +450,8 @@ extern struct vop_vector ext2_fifoops;
 
 /* TEMP INSTRUMENT: shared tracing state for duplicate-block-free investigation */
 extern int ext2_instr_event_count;
-#define EXT2_INSTR_EVENT_CAP 500
+extern long ext2_instr_seq;
+#define EXT2_INSTR_EVENT_CAP 5000
 extern ino_t ext2_instr_watch_inos[16];
 #define EXT2_INSTR_WATCH_MAX 16
 
@@ -482,6 +483,12 @@ ext2_instr_can_log(void)
 	return (ext2_instr_event_count < EXT2_INSTR_EVENT_CAP);
 }
 
+static inline long
+ext2_instr_next_seq(void)
+{
+	return (ext2_instr_seq++);
+}
+
 static inline void
 ext2_instr_log(ino_t ino)
 {
@@ -490,6 +497,19 @@ ext2_instr_log(ino_t ino)
 		if (!ext2_instr_is_watched(ino))
 			ext2_instr_watch_add(ino);
 	}
+}
+
+static inline void
+ext2_instr_seq_only(void)
+{
+	(void)ext2_instr_next_seq();
+}
+
+static inline int
+ext2_instr_thread(void)
+{
+	struct thread *td = curthread;
+	return ((td != NULL) ? (int)td->td_tid : 0);
 }
 
 #endif	/* !_FS_EXT2FS_EXT2_EXTERN_H_ */

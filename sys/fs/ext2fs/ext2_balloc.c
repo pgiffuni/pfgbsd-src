@@ -179,6 +179,19 @@ ext2_balloc(struct inode *ip, e2fs_lbn_t lbn, int size, struct ucred *cred,
 			if (flags & BA_CLRBUF)
 				vfs_bio_clrbuf(bp);
 		}
+		/* TEMP INSTRUMENT: direct block allocation */
+		if (ext2_instr_can_log() &&
+		    (ext2_instr_is_watched(ip->i_number) ||
+		     ip->i_nlink == 0 || newb == 0x6572)) {
+			ext2_instr_log(ip->i_number);
+			printf("EXT2_INSTR_BALLOC: seq=%ld tid=%d ino=%ju lbn=%ju class=data bno=%ju i_db[%ju]=0x%jx\n",
+			    ext2_instr_next_seq(), ext2_instr_thread(),
+			    (uintmax_t)ip->i_number, (uintmax_t)lbn,
+			    (uintmax_t)newb, (uintmax_t)lbn,
+			    (uintmax_t)dbtofsb(fs, bp->b_blkno));
+			if (newb == 0x6572)
+				ext2_instr_watch_add(ip->i_number);
+		}
 		ip->i_db[lbn] = dbtofsb(fs, bp->b_blkno);
 		ip->i_flag |= IN_CHANGE | IN_UPDATE;
 		*bpp = bp;
@@ -211,6 +224,19 @@ ext2_balloc(struct inode *ip, e2fs_lbn_t lbn, int size, struct ucred *cred,
 			/* Not installed in i_ib[] yet, so still free. */
 			ext2_rollback_unpublished(ip, newb, 1);
 			return (EFBIG);
+		}
+		/* TEMP INSTRUMENT: first-level indirect block allocation */
+		if (ext2_instr_can_log() &&
+		    (ext2_instr_is_watched(ip->i_number) ||
+		     ip->i_nlink == 0 || newb == 0x6572)) {
+			ext2_instr_log(ip->i_number);
+			printf("EXT2_INSTR_BALLOC: seq=%ld tid=%d ino=%ju lbn=%ju class=indirect1 bno=%ju i_ib[%d]=0x%jx\n",
+			    ext2_instr_next_seq(), ext2_instr_thread(),
+			    (uintmax_t)ip->i_number, (uintmax_t)lbn,
+			    (uintmax_t)newb, indirs[0].in_off,
+			    (uintmax_t)pref);
+			if (newb == 0x6572)
+				ext2_instr_watch_add(ip->i_number);
 		}
 		pref = newb;
 		bp = getblk(vp, indirs[1].in_lbn, fs->e2fs_bsize, 0, 0, 0);
@@ -261,6 +287,19 @@ ext2_balloc(struct inode *ip, e2fs_lbn_t lbn, int size, struct ucred *cred,
 			ext2_rollback_unpublished(ip, newb, 1);
 			brelse(bp);
 			return (EFBIG);
+		}
+		/* TEMP INSTRUMENT: deeper indirect block allocation */
+		if (ext2_instr_can_log() &&
+		    (ext2_instr_is_watched(ip->i_number) ||
+		     ip->i_nlink == 0 || newb == 0x6572)) {
+			ext2_instr_log(ip->i_number);
+			printf("EXT2_INSTR_BALLOC: seq=%ld tid=%d ino=%ju lbn=%ju class=indirect%d bno=%ju i_ib[%d]=0x%jx\n",
+			    ext2_instr_next_seq(), ext2_instr_thread(),
+			    (uintmax_t)ip->i_number, (uintmax_t)lbn,
+			    i, (uintmax_t)newb, indirs[i].in_off,
+			    (uintmax_t)pref);
+			if (newb == 0x6572)
+				ext2_instr_watch_add(ip->i_number);
 		}
 		pref = newb;
 		nbp = getblk(vp, indirs[i].in_lbn, fs->e2fs_bsize, 0, 0, 0);
