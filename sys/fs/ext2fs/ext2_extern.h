@@ -448,4 +448,48 @@ void	ext2_gd_csum_set(struct m_ext2fs *);
 extern struct vop_vector ext2_vnodeops;
 extern struct vop_vector ext2_fifoops;
 
+/* TEMP INSTRUMENT: shared tracing state for duplicate-block-free investigation */
+extern int ext2_instr_event_count;
+#define EXT2_INSTR_EVENT_CAP 500
+extern ino_t ext2_instr_watch_inos[16];
+#define EXT2_INSTR_WATCH_MAX 16
+
+/* TEMP INSTRUMENT: targeted tracing helpers */
+static inline int
+ext2_instr_is_watched(ino_t ino)
+{
+	for (int i = 0; i < EXT2_INSTR_WATCH_MAX; i++) {
+		if (ext2_instr_watch_inos[i] == ino)
+			return (1);
+	}
+	return (0);
+}
+
+static inline void
+ext2_instr_watch_add(ino_t ino)
+{
+	for (int i = 0; i < EXT2_INSTR_WATCH_MAX; i++) {
+		if (ext2_instr_watch_inos[i] == 0) {
+			ext2_instr_watch_inos[i] = ino;
+			return;
+		}
+	}
+}
+
+static inline int
+ext2_instr_can_log(void)
+{
+	return (ext2_instr_event_count < EXT2_INSTR_EVENT_CAP);
+}
+
+static inline void
+ext2_instr_log(ino_t ino)
+{
+	if (ext2_instr_can_log()) {
+		ext2_instr_event_count++;
+		if (!ext2_instr_is_watched(ino))
+			ext2_instr_watch_add(ino);
+	}
+}
+
 #endif	/* !_FS_EXT2FS_EXT2_EXTERN_H_ */

@@ -842,10 +842,32 @@ ext2_valloc(struct vnode *pvp, int mode, struct ucred *cred, struct vnode **vpp)
 			*vpp = NULL;
 			return (ESTALE);
 		}
+		/* TEMP INSTRUMENT: ext2_valloc hash-hit - existing vnode */
+		struct inode *_ip = VTOI(vp);
+		if (ext2_instr_can_log() &&
+		    (ext2_instr_is_watched(_ip->i_number) ||
+		     _ip->i_nlink == 0)) {
+			ext2_instr_log(_ip->i_number);
+			printf("EXT2_INSTR_VALLOC_HIT: ino=%ju v_type=%d i_mode=0x%x i_nlink=%d i_size=%ju i_blocks=%ju i_db[0..3]=0x%x 0x%x 0x%x 0x%x i_flag=0x%x i_dtime=%u\n",
+			    (uintmax_t)_ip->i_number, vp->v_type, _ip->i_mode,
+			    _ip->i_nlink, (uintmax_t)_ip->i_size,
+			    (uintmax_t)_ip->i_blocks,
+			    _ip->i_db[0], _ip->i_db[1], _ip->i_db[2], _ip->i_db[3],
+			    _ip->i_flag, _ip->i_dtime);
+			if (_ip->i_blocks == 0 &&
+			    (_ip->i_db[1] != 0 || _ip->i_db[2] != 0))
+				ext2_instr_watch_add(_ip->i_number);
+		}
 		return (0);
 	}
 
 	ip = malloc(sizeof(struct inode), M_EXT2NODE, M_WAITOK | M_ZERO);
+	/* TEMP INSTRUMENT: ext2_valloc new allocation - zeroed inode */
+	if (ext2_instr_can_log() && (mode & IFMT) == IFREG) {
+		ext2_instr_log(ino);
+		printf("EXT2_INSTR_VALLOC_NEW: ino=%ju mode=0x%x i_db_zeroed=1\n",
+		    (uintmax_t)ino, mode);
+	}
 
 	/* Allocate a new vnode/inode. */
 	if ((error = getnewvnode("ext2fs", ump->um_mountp, &ext2_vnodeops, &vp)) != 0) {
@@ -880,6 +902,22 @@ ext2_valloc(struct vnode *pvp, int mode, struct ucred *cred, struct vnode **vpp)
 		 * of our newly allocated vnode (vgone/vput).  Return the
 		 * existing vnode.
 		 */
+		/* TEMP INSTRUMENT: ext2_valloc hash_insert hit - concurrent creation */
+		struct inode *_cip = VTOI(*vpp);
+		if (ext2_instr_can_log() &&
+		    (ext2_instr_is_watched(_cip->i_number) ||
+		     _cip->i_nlink == 0)) {
+			ext2_instr_log(_cip->i_number);
+			printf("EXT2_INSTR_VALLOC_CONCURRENT: ino=%ju v_type=%d i_mode=0x%x i_nlink=%d i_size=%ju i_blocks=%ju i_db[0..3]=0x%x 0x%x 0x%x 0x%x i_flag=0x%x\n",
+			    (uintmax_t)_cip->i_number, (*vpp)->v_type, _cip->i_mode,
+			    _cip->i_nlink, (uintmax_t)_cip->i_size,
+			    (uintmax_t)_cip->i_blocks,
+			    _cip->i_db[0], _cip->i_db[1], _cip->i_db[2], _cip->i_db[3],
+			    _cip->i_flag);
+			if (_cip->i_blocks == 0 &&
+			    (_cip->i_db[1] != 0 || _cip->i_db[2] != 0))
+				ext2_instr_watch_add(_cip->i_number);
+		}
 		return (0);
 	}
 
@@ -909,6 +947,20 @@ ext2_valloc(struct vnode *pvp, int mode, struct ucred *cred, struct vnode **vpp)
 	ip->i_birthnsec = ts.tv_nsec;
 
 	vn_set_state(vp, VSTATE_CONSTRUCTED);
+	/* TEMP INSTRUMENT: ext2_valloc fully initialized */
+	if (ext2_instr_can_log() &&
+	    (ext2_instr_is_watched(ip->i_number) || ip->i_nlink == 0)) {
+		ext2_instr_log(ip->i_number);
+		printf("EXT2_INSTR_VALLOC_DONE: ino=%ju v_type=%d i_mode=0x%x i_nlink=%d i_size=%ju i_blocks=%ju i_db[0..3]=0x%x 0x%x 0x%x 0x%x i_flag=0x%x\n",
+		    (uintmax_t)ip->i_number, vp->v_type, ip->i_mode,
+		    ip->i_nlink, (uintmax_t)ip->i_size,
+		    (uintmax_t)ip->i_blocks,
+		    ip->i_db[0], ip->i_db[1], ip->i_db[2], ip->i_db[3],
+		    ip->i_flag);
+		if (ip->i_blocks == 0 &&
+		    (ip->i_db[1] != 0 || ip->i_db[2] != 0))
+			ext2_instr_watch_add(ip->i_number);
+	}
 	*vpp = vp;
 	SDT_PROBE2(ext2fs, ext2fs, ext2_valloc, inode_alloc, ino, mode);
 
@@ -1907,6 +1959,12 @@ ext2_blkfree(struct inode *ip, e4fs_daddr_t bno, long size)
 	bbp = (char *)bp->b_data;
 	bno = dtogd(fs, bno);
 	if (isclr(bbp, bno)) {
+		/* TEMP INSTRUMENT: ext2_blkfree duplicate free detected */
+		if (ext2_instr_can_log()) {
+			ext2_instr_log(ip->i_number);
+			printf("EXT2_INSTR_BLKFREE_DUP: ino=%ju bno=%ju cg=%d fs=%s\n",
+			    (uintmax_t)ip->i_number, (uintmax_t)bno, cg, fs->e2fs_fsmnt);
+		}
 		panic("ext2_blkfree: freeing free block %lld, fs=%s",
 		    (long long)bno, fs->e2fs_fsmnt);
 	}

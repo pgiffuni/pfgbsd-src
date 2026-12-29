@@ -197,6 +197,10 @@ struct vop_vector ext2_fifoops = {
 };
 VFS_VOP_VECTOR_REGISTER(ext2_fifoops);
 
+/* TEMP INSTRUMENT: shared tracing state for duplicate-block-free investigation */
+int ext2_instr_event_count;
+ino_t ext2_instr_watch_inos[EXT2_INSTR_WATCH_MAX];
+
 /*
  * A virgin directory (no blushing please).
  * Note that the type and namlen fields are reversed relative to ext2.

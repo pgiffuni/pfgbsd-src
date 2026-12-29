@@ -277,6 +277,24 @@ ext2_ind_truncate(struct vnode *vp, off_t length, int flags, struct ucred *cred,
 	bo = &ovp->v_bufobj;
 #endif
 
+	/* TEMP INSTRUMENT: ext2_ind_truncate entry */
+	oip = VTOI(vp);
+	if (ext2_instr_can_log() &&
+	    (ext2_instr_is_watched(oip->i_number) || oip->i_nlink == 0)) {
+		ext2_instr_log(oip->i_number);
+		printf("EXT2_INSTR_INDTRUNC: ino=%ju v_type=%d i_mode=0x%x i_nlink=%d i_size=%ju i_length=%ju i_blocks=%ju i_db[0..11]=0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x i_flag=0x%x\n",
+		    (uintmax_t)oip->i_number, vp->v_type, oip->i_mode,
+		    oip->i_nlink, (uintmax_t)oip->i_size, (uintmax_t)length,
+		    (uintmax_t)oip->i_blocks,
+		    oip->i_db[0], oip->i_db[1], oip->i_db[2], oip->i_db[3],
+		    oip->i_db[4], oip->i_db[5], oip->i_db[6], oip->i_db[7],
+		    oip->i_db[8], oip->i_db[9], oip->i_db[10], oip->i_db[11],
+		    oip->i_flag);
+		if (oip->i_blocks == 0 &&
+		    (oip->i_db[1] != 0 || oip->i_db[2] != 0))
+			ext2_instr_watch_add(oip->i_number);
+	}
+	oip = VTOI(ovp);
 	fs = oip->i_e2fs;
 	osize = oip->i_size;
 	/*
@@ -429,6 +447,12 @@ ext2_ind_truncate(struct vnode *vp, off_t length, int flags, struct ucred *cred,
 			continue;
 		oip->i_db[i] = 0;
 		bsize = blksize(fs, oip, i);
+		/* TEMP INSTRUMENT: ext2_ind_truncate before blkfree */
+		if (ext2_instr_is_watched(oip->i_number)) {
+			ext2_instr_log(oip->i_number);
+			printf("EXT2_INSTR_BLKFREE: ino=%ju i_db_index=%d bn=%ju bsize=%ld\n",
+			    (uintmax_t)oip->i_number, i, (uintmax_t)bn, bsize);
+		}
 		ext2_blkfree(oip, bn, bsize);
 		blocksreleased += btodb(bsize);
 	}
@@ -600,6 +624,20 @@ ext2_truncate(struct vnode *vp, off_t length, int flags, struct ucred *cred,
 		return (EINVAL);
 
 	ip = VTOI(vp);
+	/* TEMP INSTRUMENT: ext2_truncate entry */
+	if (ext2_instr_can_log() &&
+	    (ext2_instr_is_watched(ip->i_number) || ip->i_nlink == 0)) {
+		ext2_instr_log(ip->i_number);
+		printf("EXT2_INSTR_TRUNCATE: ino=%ju v_type=%d i_mode=0x%x i_nlink=%d i_size=%ju i_length=%ju i_blocks=%ju i_db[0..3]=0x%x 0x%x 0x%x 0x%x i_flag=0x%x\n",
+		    (uintmax_t)ip->i_number, vp->v_type, ip->i_mode,
+		    ip->i_nlink, (uintmax_t)ip->i_size, (uintmax_t)length,
+		    (uintmax_t)ip->i_blocks,
+		    ip->i_db[0], ip->i_db[1], ip->i_db[2], ip->i_db[3],
+		    ip->i_flag);
+		if (ip->i_blocks == 0 &&
+		    (ip->i_db[1] != 0 || ip->i_db[2] != 0))
+			ext2_instr_watch_add(ip->i_number);
+	}
 	if (vp->v_type == VLNK &&
 	    ip->i_size < VFSTOEXT2(vp->v_mount)->um_e2fs->e2fs_maxsymlinklen) {
 #ifdef INVARIANTS

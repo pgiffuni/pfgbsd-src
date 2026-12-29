@@ -577,6 +577,23 @@ ext2_orphan_release(struct inode *ip)
 	vp = ip->i_vnode;
 	next = ip->i_dtime;
 
+	/* TEMP INSTRUMENT: ext2_orphan_release entry */
+	if (ext2_instr_can_log()) {
+		ext2_instr_log(ip->i_number);
+		printf("EXT2_INSTR_ORPHAN_RELEASE: ino=%ju v_type=%d i_mode=0x%x i_nlink=%d i_size=%ju i_blocks=%ju i_db[0..3]=0x%x 0x%x 0x%x 0x%x i_flag=0x%x i_dtime=%u IN_ORPHAN_MEMBER=%d IN_ORPHAN_UNLINK=%d IN_ORPHAN_RELEASED=%d\n",
+		    (uintmax_t)ip->i_number, vp->v_type, ip->i_mode,
+		    ip->i_nlink, (uintmax_t)ip->i_size,
+		    (uintmax_t)ip->i_blocks,
+		    ip->i_db[0], ip->i_db[1], ip->i_db[2], ip->i_db[3],
+		    ip->i_flag, ip->i_dtime,
+		    (ip->i_flag & IN_ORPHAN_MEMBER) != 0,
+		    (ip->i_flag & IN_ORPHAN_UNLINK) != 0,
+		    (ip->i_flag & IN_ORPHAN_RELEASED) != 0);
+		if (ip->i_blocks == 0 &&
+		    (ip->i_db[1] != 0 || ip->i_db[2] != 0))
+			ext2_instr_watch_add(ip->i_number);
+	}
+
 	if (ip->i_nlink > 0)
 		return (0);
 	if (fs->e2fs_ronly)

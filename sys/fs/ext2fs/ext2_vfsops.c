@@ -1283,6 +1283,23 @@ ext2_vget(struct mount *mp, ino_t ino, int flags, struct vnode **vpp)
 			}
 			/* Retry found nothing: fall through to allocate. */
 		} else {
+			/* TEMP INSTRUMENT: ext2_vget hash-hit - live cached vnode */
+			struct vnode *_hvp = *vpp;
+			struct inode *_hip = VTOI(_hvp);
+			if (ext2_instr_can_log() &&
+			    (ext2_instr_is_watched(_hip->i_number) ||
+			     _hip->i_nlink == 0)) {
+				ext2_instr_log(_hip->i_number);
+				printf("EXT2_INSTR_VGET_HIT: ino=%ju v_type=%d i_mode=0x%x i_nlink=%d i_size=%ju i_blocks=%ju i_db[0..3]=0x%x 0x%x 0x%x 0x%x i_flag=0x%x i_dtime=%u\n",
+				    (uintmax_t)_hip->i_number, _hvp->v_type, _hip->i_mode,
+				    _hip->i_nlink, (uintmax_t)_hip->i_size,
+				    (uintmax_t)_hip->i_blocks,
+				    _hip->i_db[0], _hip->i_db[1], _hip->i_db[2], _hip->i_db[3],
+				    _hip->i_flag, _hip->i_dtime);
+				if (_hip->i_blocks == 0 &&
+				    (_hip->i_db[1] != 0 || _hip->i_db[2] != 0))
+					ext2_instr_watch_add(_hip->i_number);
+			}
 			return (0);
 		}
 	}
@@ -1339,6 +1356,20 @@ ext2_vget(struct mount *mp, ino_t ino, int flags, struct vnode **vpp)
 		*vpp = NULL;
 		return (error);
 	}
+	/* TEMP INSTRUMENT: ext2_vget after disk read + ei2i */
+	if (ext2_instr_can_log() &&
+	    (ext2_instr_is_watched(ip->i_number) || ip->i_nlink == 0)) {
+		ext2_instr_log(ip->i_number);
+		printf("EXT2_INSTR_VGET_DISK: ino=%ju v_type=%d i_mode=0x%x i_nlink=%d i_size=%ju i_blocks=%ju i_db[0..3]=0x%x 0x%x 0x%x 0x%x i_flag=0x%x i_dtime=%u\n",
+		    (uintmax_t)ip->i_number, vp->v_type, ip->i_mode,
+		    ip->i_nlink, (uintmax_t)ip->i_size,
+		    (uintmax_t)ip->i_blocks,
+		    ip->i_db[0], ip->i_db[1], ip->i_db[2], ip->i_db[3],
+		    ip->i_flag, ip->i_dtime);
+		if (ip->i_blocks == 0 &&
+		    (ip->i_db[1] != 0 || ip->i_db[2] != 0))
+			ext2_instr_watch_add(ip->i_number);
+	}
 	/*
 	 * Tail orphan inodes have i_nlink == 0 && i_dtime == 0 on disk, but
 	 * ext2_ei2i() decodes their mode as zero, making them look like free
@@ -1370,8 +1401,32 @@ ext2_vget(struct mount *mp, ino_t ino, int flags, struct vnode **vpp)
 	if (!(ip->i_flag & IN_E4EXTENTS) &&
 	    (S_ISDIR(ip->i_mode) || S_ISREG(ip->i_mode))) {
 		used_blocks = howmany(ip->i_size, fs->e2fs_bsize);
+		/* TEMP INSTRUMENT: ext2_vget before i_db clearing */
+		if (ext2_instr_can_log() &&
+		    (ext2_instr_is_watched(ip->i_number) ||
+		     ip->i_nlink == 0)) {
+			ext2_instr_log(ip->i_number);
+			printf("EXT2_INSTR_VGET_PRECLEAR: ino=%ju i_mode=0x%x i_size=%ju i_blocks=%ju i_db[0..3]=0x%x 0x%x 0x%x 0x%x used_blocks=%u\n",
+			    (uintmax_t)ip->i_number, ip->i_mode,
+			    (uintmax_t)ip->i_size,
+			    (uintmax_t)ip->i_blocks,
+			    ip->i_db[0], ip->i_db[1], ip->i_db[2], ip->i_db[3],
+			    used_blocks);
+			if (ip->i_blocks == 0 &&
+			    (ip->i_db[1] != 0 || ip->i_db[2] != 0))
+				ext2_instr_watch_add(ip->i_number);
+		}
 		for (i = used_blocks; i < EXT2_NDIR_BLOCKS; i++)
 			ip->i_db[i] = 0;
+		/* TEMP INSTRUMENT: ext2_vget after i_db clearing */
+		if (ext2_instr_can_log() &&
+		    (ext2_instr_is_watched(ip->i_number) ||
+		     ip->i_nlink == 0)) {
+			ext2_instr_log(ip->i_number);
+			printf("EXT2_INSTR_VGET_POSTCLEAR: ino=%ju i_db[0..3]=0x%x 0x%x 0x%x 0x%x\n",
+			    (uintmax_t)ip->i_number,
+			    ip->i_db[0], ip->i_db[1], ip->i_db[2], ip->i_db[3]);
+		}
 	}
 
 	bqrelse(bp);
@@ -1404,6 +1459,20 @@ ext2_vget(struct mount *mp, ino_t ino, int flags, struct vnode **vpp)
 	 * need to dispose of it via vput().
 	 */
 	vn_set_state(vp, VSTATE_CONSTRUCTED);
+	/* TEMP INSTRUMENT: ext2_vget after vinit - v_type set */
+	if (ext2_instr_can_log() &&
+	    (ext2_instr_is_watched(ip->i_number) || ip->i_nlink == 0)) {
+		ext2_instr_log(ip->i_number);
+		printf("EXT2_INSTR_VGET_VINIT: ino=%ju v_type=%d i_mode=0x%x i_nlink=%d i_size=%ju i_blocks=%ju i_db[0..3]=0x%x 0x%x 0x%x 0x%x i_flag=0x%x\n",
+		    (uintmax_t)ip->i_number, vp->v_type, ip->i_mode,
+		    ip->i_nlink, (uintmax_t)ip->i_size,
+		    (uintmax_t)ip->i_blocks,
+		    ip->i_db[0], ip->i_db[1], ip->i_db[2], ip->i_db[3],
+		    ip->i_flag);
+		if (ip->i_blocks == 0 &&
+		    (ip->i_db[1] != 0 || ip->i_db[2] != 0))
+			ext2_instr_watch_add(ip->i_number);
+	}
 
 	/*
 	 * Reject free inodes (nlink=0, dtime=0 on disk).
