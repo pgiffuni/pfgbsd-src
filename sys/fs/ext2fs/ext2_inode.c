@@ -157,6 +157,8 @@ ext2_indirtrunc(struct inode *ip, daddr_t lbn, daddr_t dbn,
 	e2fs_lbn_t nb, nlbn, last;
 	e4fs_daddr_t blkcount, factor, blocksreleased = 0;
 
+	*countp = 0;
+
 	/*
 	 * Calculate index in current block of last
 	 * block to be kept.  -1 indicates the entire
