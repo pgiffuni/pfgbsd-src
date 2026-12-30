@@ -842,24 +842,31 @@ ext2_valloc(struct vnode *pvp, int mode, struct ucred *cred, struct vnode **vpp)
 			*vpp = NULL;
 			return (ESTALE);
 		}
-		/* TEMP INSTRUMENT: ext2_valloc hash-hit - existing vnode */
-		struct inode *_ip = VTOI(vp);
-		if (ext2_instr_can_log() &&
-		    (ext2_instr_is_watched(_ip->i_number) ||
-		     _ip->i_nlink == 0)) {
-			ext2_instr_log(_ip->i_number);
-			printf("EXT2_INSTR_VALLOC_HIT: seq=%ld tid=%d ino=%ju v_type=%d i_mode=0x%x i_nlink=%d i_size=%ju i_blocks=%ju i_db[0..3]=0x%x 0x%x 0x%x 0x%x i_flag=0x%x i_dtime=%u\n",
-			    ext2_instr_next_seq(), ext2_instr_thread(),
-			    (uintmax_t)_ip->i_number, vp->v_type, _ip->i_mode,
-			    _ip->i_nlink, (uintmax_t)_ip->i_size,
-			    (uintmax_t)_ip->i_blocks,
-			    _ip->i_db[0], _ip->i_db[1], _ip->i_db[2], _ip->i_db[3],
-			    _ip->i_flag, _ip->i_dtime);
-			if (_ip->i_blocks == 0 &&
-			    (_ip->i_db[1] != 0 || _ip->i_db[2] != 0))
-				ext2_instr_watch_add(_ip->i_number);
+		/*
+		 * The bitmap said this number was free, yet it still has
+		 * a vnode.  That is expected only for a completely released
+		 * inode which has not been recycled yet: discard it and
+		 * build a new one.  Anything else still belongs to a file
+		 * and must never be handed to the caller as new.
+		 */
+		ip = VTOI(vp);
+		if (ip->i_mode != 0 || ip->i_blocks != 0 ||
+		    (ip->i_flag & IN_ORPHAN_RELEASED) == 0) {
+			printf("ext2fs: %s: dup alloc of inode %ju: mode 0%o "
+			    "nlink %d size %ju blocks %ju flags 0x%x\n",
+			    fs->e2fs_fsmnt, (uintmax_t)ino, ip->i_mode,
+			    (int)ip->i_nlink, (uintmax_t)ip->i_size,
+			    (uintmax_t)ip->i_blocks, (unsigned)ip->i_flag);
+#ifdef INVARIANTS
+			panic("ext2_valloc: dup alloc");
+#endif
+			vput(vp);
+			*vpp = NULL;
+			return (EIO);
 		}
-		return (0);
+		vgone(vp);
+		vput(vp);
+		*vpp = NULL;
 	}
 
 	ip = malloc(sizeof(struct inode), M_EXT2NODE, M_WAITOK | M_ZERO);
