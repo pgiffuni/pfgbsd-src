@@ -442,6 +442,15 @@ ext2_ind_truncate(struct vnode *vp, off_t length, int flags, struct ucred *cred,
 			    fsbtodb(fs, bn), lastiblock[level], level, &count);
 			if (error) {
 				allerror = error;
+#ifdef INVARIANTS
+				/*
+				 * ext2_indirtrunc() failed: oip->i_ib[level]
+				 * still holds the original pointer.  Update
+				 * newblks[] to match so the itrunc1 invariant
+				 * below does not false-positive.
+				 */
+				newblks[EXT2_NDADDR + level] = oip->i_ib[level];
+#endif
 			} else {
 				blocksreleased += count;
 				if (lastiblock[level] < 0) {
