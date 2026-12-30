@@ -451,7 +451,7 @@ extern struct vop_vector ext2_fifoops;
 /* TEMP INSTRUMENT: shared tracing state for duplicate-block-free investigation */
 extern int ext2_instr_event_count;
 extern long ext2_instr_seq;
-#define EXT2_INSTR_EVENT_CAP 5000
+#define EXT2_INSTR_EVENT_CAP 15000
 extern ino_t ext2_instr_watch_inos[16];
 #define EXT2_INSTR_WATCH_MAX 16
 
