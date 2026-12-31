@@ -1320,6 +1320,14 @@ ext2_vget(struct mount *mp, ino_t ino, int flags, struct vnode **vpp)
 	ip->i_ump = ump;
 	ip->i_number = ino;
 	cluster_init_vn(&ip->i_clusterw);
+	/*
+	 * Until the inode has been read and found to be in use, this vnode
+	 * owns nothing.  Every failure path below disposes of it with
+	 * vgone(), and inactive/reclaim would otherwise see a zero-link
+	 * inode and release it, freeing a number that another thread may
+	 * just have allocated.
+	 */
+	ip->i_flag |= IN_ORPHAN_RELEASED;
 
 	lockmgr(vp->v_vnlock, LK_EXCLUSIVE, NULL);
 	error = insmntque(vp, mp);
@@ -1500,6 +1508,10 @@ ext2_vget(struct mount *mp, ino_t ino, int flags, struct vnode **vpp)
 		 * of the half-initialized vnode and vput() drops our
 		 * reference; *vpp stays NULL.
 		 */
+		if (ext2_inode_bitmap_allocated_ino(mp, ino) > 0)
+			printf("ext2fs: %s: lookup of empty inode %ju which "
+			    "is marked allocated\n", fs->e2fs_fsmnt,
+			    (uintmax_t)ino);
 		vgone(vp);
 		vput(vp);
 		*vpp = NULL;
@@ -1509,6 +1521,7 @@ ext2_vget(struct mount *mp, ino_t ino, int flags, struct vnode **vpp)
 	/*
 	 * Finish inode initialization.
 	 */
+	ip->i_flag &= ~IN_ORPHAN_RELEASED;
 
 	*vpp = vp;
 	return (0);
